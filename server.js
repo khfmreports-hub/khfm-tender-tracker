@@ -4,6 +4,7 @@
 //   /report    KHFM Report
 //   /tracker   KHFM Tracker (Housekeeping & Pest Control)
 //   /tenders   KHFM Tender Tracker
+//   /payroll   KHFM Payroll (wage sheets in the Maxus layout)
 // All data is kept in the one Postgres database (DATABASE_URL).
 const express = require('express');
 const session = require('express-session');
@@ -16,6 +17,7 @@ const { loadUser, forgetSession } = require('./auth');
 const { createReportApp } = require('./apps/report');
 const { createTrackerApp } = require('./apps/tracker');
 const { createTendersApp } = require('./apps/tenders');
+const { createPayrollApp } = require('./apps/payroll');
 
 const app = express();
 const PORT = process.env.PORT || 10000;
@@ -40,6 +42,7 @@ app.use(loadUser);
 const report = createReportApp();
 const tracker = createTrackerApp();
 const tenders = createTendersApp();
+const payroll = createPayrollApp();
 
 // ---------- Sign in / out ----------
 const failedLogins = new Map(); // ip -> { count, until }
@@ -85,7 +88,7 @@ app.post('/api/hub/login', express.json(), async (req, res) => {
       req.session.loginAt = Date.now();
       await store.markLogin(row.id);
       const want = req.body.next;
-      const next = typeof want === 'string' && /^\/((report|tracker|tenders)(\/[\w\-.]*)*)?\/?$/.test(want) ? want : '/';
+      const next = typeof want === 'string' && /^\/((report|tracker|tenders|payroll)(\/[\w\-.]*)*)?\/?$/.test(want) ? want : '/';
       res.json({ ok: true, next });
     });
   } catch (e) {
@@ -126,7 +129,7 @@ app.get('/api/hub/me', requireUserApi, (req, res) => {
   const u = req.user;
   res.json({
     user: { id: u.id, username: u.username, name: u.name, isAdmin: u.isAdmin },
-    roles: { report: store.roleFor(u, 'report'), tracker: store.roleFor(u, 'tracker'), tenders: store.roleFor(u, 'tenders') },
+    roles: { report: store.roleFor(u, 'report'), tracker: store.roleFor(u, 'tracker'), tenders: store.roleFor(u, 'tenders'), payroll: store.roleFor(u, 'payroll') },
   });
 });
 
@@ -193,10 +196,11 @@ app.get('/api/hub/import-status', requireHubAdmin, async (req, res) => {
   } catch (e) { sendError(res, e); }
 });
 
-// ---------- The three apps ----------
+// ---------- The apps ----------
 app.use('/report', report.router);
 app.use('/tracker', tracker.router);
 app.use('/tenders', tenders.router);
+app.use('/payroll', payroll.router);
 
 // Old Tender Tracker links (/add, /dashboard, /manage) still land somewhere sensible.
 app.get(['/add', '/dashboard'], (req, res) => res.redirect('/tenders' + req.path));
@@ -235,6 +239,7 @@ async function autoImport() {
     await store.init();  // hub users, Report/Tracker data, bills
     await report.init();
     await tracker.init();
+    await payroll.init();
     app.listen(PORT, () => console.log(`KHFM running on port ${PORT}`));
     autoImport();
   } catch (e) {

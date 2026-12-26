@@ -10,6 +10,7 @@ with one sign-in page for everyone.
 | `/report/` | KHFM Report |
 | `/tracker/` | KHFM Tracker (Housekeeping & Pest Control) |
 | `/tenders/` | KHFM Tender Tracker |
+| `/payroll/` | KHFM Payroll |
 
 All data is kept in your existing Postgres database
 (`khfm-tender-tracker-db-prod`): tenders and price bids (already there),
@@ -23,7 +24,23 @@ picks, per person and per app:
 - **Report:** No access, Full access, Payroll, or Procurement (same sections as before)
 - **Tracker:** No access, Full access, Housekeeping, or Pest Control
 - **Tenders:** No access, Admin (can delete), or Entry (add/edit)
+- **Payroll:** No access, Full access, or Entry (everything except locking a month and removing a site)
 - **Admin** tick box: full access to everything, plus managing logins
+
+## Payroll
+
+Wage sheets go in and come out in the Maxus "Employee monthly salary details"
+layout: the same 179 columns, order, headings and totals row
+(`payroll/columns.js`).
+
+1. **Bring in** a Maxus sheet. It creates the site, staff, rates and days, and
+   shows where the Hub's figures differ from Maxus's.
+2. **Next month:** choose *Start a month*, then type each person's days.
+3. **Download wage sheet** gives the Excel file.
+
+The rules are in `payroll/calc.js`. The PF ceiling is a dated list there: when
+it changes, add a line and leave the old ones. Run `npm test` after any change.
+Never commit real wage sheets to this repository.
 
 ## Deploy on Render
 

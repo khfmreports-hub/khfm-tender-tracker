@@ -105,6 +105,7 @@
       <label>Report<select name="report"></select></label>
       <label>Tracker<select name="tracker"></select></label>
       <label>Tenders<select name="tenders"></select></label>
+      <label>Payroll<select name="payroll"></select></label>
       <label class="check"><input type="checkbox" class="chk" name="isAdmin"> Admin (everything)</label>
       <div class="row" style="justify-content:flex-start"><button class="btn" type="submit">Create user</button><button class="btn secondary" type="button" id="add-cancel">Cancel</button></div>
       <p class="msg" id="add-msg" style="grid-column:1/-1"></p>
@@ -112,7 +113,7 @@
 
     <div class="scroll">
       <table>
-        <thead><tr><th>Name</th><th>Admin</th><th>Report</th><th>Tracker</th><th>Tenders</th><th>Last sign-in</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Admin</th><th>Report</th><th>Tracker</th><th>Tenders</th><th>Payroll</th><th>Last sign-in</th><th></th></tr></thead>
         <tbody id="users"></tbody>
       </table>
     </div>
@@ -161,11 +162,13 @@ const APPS = [
   {key:'report', name:'Report', url:'/report/', desc:'Sitewise monthly figures', icon:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'},
   {key:'tracker', name:'Tracker', url:'/tracker/', desc:'Housekeeping & Pest Control', icon:'<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>'},
   {key:'tenders', name:'Tender Tracker', url:'/tenders/', desc:'Tenders, EMD and price bids', icon:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>'},
+  {key:'payroll', name:'Payroll', url:'/payroll/', desc:'Wage sheets for each site', icon:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 9h6M9 12h6M10 9c4 0 4 5 0 5l4 3"/>'},
 ];
 const ROLES = {
   report: [['', 'No access'], ['admin', 'Full access'], ['payroll', 'Payroll'], ['procurement', 'Procurement']],
   tracker: [['', 'No access'], ['admin', 'Full access'], ['housekeeping', 'Housekeeping'], ['pest_control', 'Pest Control']],
   tenders: [['', 'No access'], ['admin', 'Admin (can delete)'], ['entry', 'Entry (add/edit)']],
+  payroll: [['', 'No access'], ['admin', 'Full access'], ['entry', 'Entry (cannot lock)']],
 };
 function roleLabel(app, role){ const r = ROLES[app].find(x => x[0] === (role||'')); return r ? r[1] : role; }
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -200,7 +203,7 @@ async function init(){
   if(u.isAdmin){
     document.getElementById('users-panel').hidden = false;
     document.getElementById('import-panel').hidden = false;
-    ['report','tracker','tenders'].forEach(app => { document.querySelector(`#add-form select[name=${app}]`).innerHTML = options(app, ''); });
+    ['report','tracker','tenders','payroll'].forEach(app => { document.querySelector(`#add-form select[name=${app}]`).innerHTML = options(app, ''); });
     await loadUsers();
     await loadImportStatus();
   }
@@ -213,7 +216,7 @@ async function loadUsers(){
     <tr data-id="${u.id}">
       <td><strong>${esc(u.name || u.username)}</strong><div class="uname">${esc(u.username)}${u.id === me.user.id ? ' (you)' : ''}</div></td>
       <td><input type="checkbox" class="chk" data-f="isAdmin" aria-label="Admin" ${u.isAdmin ? 'checked' : ''}></td>
-      ${['report','tracker','tenders'].map(app => `<td><select data-f="${app}" aria-label="${app} access" ${u.isAdmin ? 'disabled' : ''}>${u.isAdmin ? '<option>Full access</option>' : options(app, u.roles[app])}</select></td>`).join('')}
+      ${['report','tracker','tenders','payroll'].map(app => `<td><select data-f="${app}" aria-label="${app} access" ${u.isAdmin ? 'disabled' : ''}>${u.isAdmin ? '<option>Full access</option>' : options(app, u.roles[app])}</select></td>`).join('')}
       <td>${esc(when(u.lastLoginAt))}</td>
       <td style="white-space:nowrap"><button class="link" data-act="pw" type="button">Reset password</button>${u.id === me.user.id ? '' : '<button class="link danger" data-act="del" type="button">Delete</button>'}<span class="saved" hidden>Saved</span></td>
     </tr>`).join('');
@@ -227,7 +230,7 @@ document.getElementById('users').addEventListener('change', async e => {
   const msg = document.getElementById('users-msg');
   const isAdmin = tr.querySelector('[data-f=isAdmin]').checked;
   const roles = {};
-  ['report','tracker','tenders'].forEach(app => { const s = tr.querySelector(`[data-f=${app}]`); roles[app] = (u.isAdmin && !isAdmin) ? '' : s.value; });
+  ['report','tracker','tenders','payroll'].forEach(app => { const s = tr.querySelector(`[data-f=${app}]`); roles[app] = (u.isAdmin && !isAdmin) ? '' : s.value; });
   try{
     await api('/api/hub/users/' + u.id, {method:'PUT', body:{name:u.name, isAdmin, roles}});
     setMsg(msg, '');
@@ -266,7 +269,7 @@ addForm.addEventListener('submit', async e => {
   try{
     await api('/api/hub/users', {method:'POST', body:{
       name: f.name.value.trim(), username: f.username.value.trim(), password: f.password.value, isAdmin: f.isAdmin.checked,
-      roles: {report: f.report.value, tracker: f.tracker.value, tenders: f.tenders.value},
+      roles: {report: f.report.value, tracker: f.tracker.value, tenders: f.tenders.value, payroll: f.payroll.value},
     }});
     const who = f.name.value.trim() || f.username.value.trim();
     addForm.reset();
