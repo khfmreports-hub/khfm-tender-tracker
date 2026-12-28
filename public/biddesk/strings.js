@@ -1,5 +1,15 @@
 // Labels the app can show in other languages.
 window.UI = [
+"AI credit",
+"Update balance",
+"Enter balance",
+"Credit left",
+"Not entered",
+"Used in total",
+"Used this month",
+"Save balance",
+"Balance shown in Claude Console ($)",
+"Credit is low. Add more in Claude Console so tender reading does not stop.",
 "One-page PDF",
 "Make it shorter",
 "Wage increases",

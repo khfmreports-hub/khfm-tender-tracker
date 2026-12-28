@@ -360,11 +360,25 @@ const tag = (v, w) => `<span class="tag ${{ met: 'good', yes: 'good', Go: 'good'
 const STATE = { review: 'Reviewing', bid: 'Bidding', nobid: 'Not bidding', submitted: 'Submitted', won: 'Won', lost: 'Lost' };
 const opts = (o, v) => Object.entries(o).map(([k, l]) => `<option value="${esc(k)}"${k === (v || '') ? ' selected' : ''}>${esc(l)}</option>`).join('');
 
+// AI credit, in KHFM Hub only. The balance is typed in by an admin; the Hub takes off what BidDesk uses.
+const usd = n => '$' + n.toFixed(2);
+function creditHtml() {
+  const c = S.credit; if (!c) return '<h2>AI credit</h2><p class="mute">Checking…</p>'; if (c.failed) return '<h2>AI credit</h2><p class="mute">This can’t be shown right now.</p>';
+  const has = c.left != null, low = has && c.left < 5;
+  return `<div class="head"><h2>AI credit</h2>${c.canSet && !S.creditEdit ? `<button data-act="credit">${has ? 'Update balance' : 'Enter balance'}</button>` : ''}</div>
+  <div class="facts"><div><small>Credit left</small><b>${has ? 'About ' + usd(c.left) : 'Not entered'}</b></div><div><small>Used this month</small><b>${usd(c.month)}</b></div><div><small>Used in total</small><b>${usd(c.used)}</b></div></div>
+  ${low ? '<p class="warn">Credit is low. Add more in Claude Console so tender reading does not stop.</p>' : ''}
+  ${S.creditEdit ? `<form id="creditform" style="margin-top:12px"><label style="max-width:320px">Balance shown in Claude Console ($)<input id="creditamt" inputmode="decimal" autocomplete="off" required></label><p><small>Open <a href="https://platform.claude.com/spending/billing" target="_blank" rel="noopener" style="color:inherit">Claude Console billing</a> and copy the balance. Do this again each time you add credit.</small></p><div class="row"><button class="main">Save balance</button><button type="button" data-act="creditno">Cancel</button></div></form>` : `<p><small>${has ? `Worked out from the ${usd(c.amount)} entered on ${esc(new Date(c.setAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }))}, less what BidDesk used since.` : c.canSet ? 'Enter the balance shown in Claude Console once, and BidDesk will count down from it.' : 'A KHFM admin needs to enter the balance.'}</small></p>`}`;
+}
+const drawCredit = () => { const b = $('#credit'); if (b && !b.contains(document.activeElement?.closest('#creditform'))) { b.innerHTML = creditHtml(); swap(b); } };
+async function loadCredit() { if (S.creditAt > Date.now() - 15000) return; S.creditAt = Date.now(); const was = JSON.stringify(S.credit); try { S.credit = await HUBCREDIT.get(); } catch { S.credit = S.credit || { failed: true }; } if (JSON.stringify(S.credit) !== was && !S.creditEdit) drawCredit(); }
+if (window.HUBCREDIT) setInterval(() => { if (!document.hidden && $('#credit')) loadCredit(); }, 20000);
+
 function vList() {
   const all = Object.values(S.tenders).sort((a, b) => b.created - a.created), q = C.norm(S.find), rows = all.filter(t => !q || C.norm([t.title, t.authority, t.ref, t.location].join(' ')).includes(q));
   return `<div class="mint"><div class="wrap"><h1>Know if a tender is worth bidding</h1><p>Upload the tender. You get the key dates, eligibility, risks, a bid score and a manpower cost.</p><div class="row" style="margin-top:18px"><button class="main" data-act="upload">Upload tender</button><button data-act="sample">Try a sample tender</button></div><p><small>PDF, Word, Excel, photos or a ZIP. ${HUB ? 'Each analysis uses KHFM’s AI credit.' : 'Each analysis uses your own Claude usage.'}</small></p></div></div>
   <div class="wrap">${!C.num(S.company.turnover1) && !S.company.works.length ? '<section><div class="card"><h3>Upload your company documents first</h3><p>BidDesk reads turnover, work orders and certificates from them to check eligibility.</p><div class="row"><button data-act="cofile">Upload documents</button><a style="color:inherit" href="#company">See what is needed</a></div></div></section>' : ''}
-  ${homeExtra()}<section><div class="head"><h2>Your tenders</h2>${all.length > 3 ? `<input id="find" type="search" aria-label="Search tenders" placeholder="Search tenders" value="${esc(S.find)}" style="max-width:280px">` : ''}</div><div id="list">${rows.map(row).join('') || `<p class="mute">${!S.loaded ? 'Opening your tenders…' : all.length ? 'No tender matches that search.' : 'Nothing here yet. Your analysed tenders will be listed here.'}</p>`}</div></section></div>`;
+  ${window.HUBCREDIT ? (setTimeout(loadCredit, 0), `<section id="credit">${creditHtml()}</section>`) : ''}${homeExtra()}<section><div class="head"><h2>Your tenders</h2>${all.length > 3 ? `<input id="find" type="search" aria-label="Search tenders" placeholder="Search tenders" value="${esc(S.find)}" style="max-width:280px">` : ''}</div><div id="list">${rows.map(row).join('') || `<p class="mute">${!S.loaded ? 'Opening your tenders…' : all.length ? 'No tender matches that search.' : 'Nothing here yet. Your analysed tenders will be listed here.'}</p>`}</div></section></div>`;
 }
 const row = t => { const s = C.score(t, S.set); return `<a class="item" href="#t-${esc(t.id)}"><div><h3>${esc(t.title)}</h3><p class="mute">${esc([t.authority, t.location].filter(Boolean).join(', ') || t.pages + ' pages')}</p><p class="mute">${t.due ? `Due ${esc(day(t.due))}` : ''}${t.value ? ` · ${esc(C.big(t.value))}` : ''} · ${STATE[t.state] || ''}</p></div><div class="right">${S.busy[t.id] ? '<span class="tag">Reading</span>' : tag(s.verdict)}<p class="mute">${esc(left(t.due))}</p></div></a>`; };
 
@@ -511,6 +525,7 @@ const mailText = (t, rows = queryRows(t)) => `Subject: Pre-bid queries, ${t.ref 
 function openMail(t, x) { const i = x.indexOf('\n\n'), a = document.createElement('a'); let body = x.slice(i + 2); if (encodeURIComponent(body).length > 1800) { copy(body); body = '(Paste the copied text here.)'; } a.href = `mailto:${encodeURIComponent(t.email || '')}?subject=${encodeURIComponent(x.slice(9, i))}&body=${encodeURIComponent(body)}`; a.target = '_blank'; a.click(); toast('If no email opens, use Copy email text.'); }
 const pqRows = t => [['Condition', 'Type', 'Status', 'Mandatory', 'What we have', 'Gap', 'Source', 'Words in tender'], ...(t.eligibility || []).map(e => [e.need, e.type, WORD[e.status], e.mandatory === false ? 'No' : 'Yes', e.have, e.gap, where(t, e.page), e.quote])];
 const ACT = {
+  credit: () => { S.creditEdit = true; drawCredit(); $('#creditamt')?.focus(); }, creditno: () => { S.creditEdit = false; document.activeElement?.blur(); drawCredit(); },
   five: b => { const t = cur(), x = t[b.dataset.k][b.dataset.n]; fiveQueries(t, { page: x.page, text: b.dataset.k === 'risks' ? `${x.title}. ${x.quote || x.meaning}` : b.dataset.k === 'boq' ? `BOQ item "${x.item}": quantity ${x.qty || 'not given'}, unit ${x.unit || 'not given'}` : x.need }, b); },
   fiveclause: b => { const v = $('#clause').value.trim(); v ? fiveQueries(cur(), { text: v }, b) : toast('Paste a clause first.'); },
   delq: b => { const t = cur(); t.queries.splice(+b.dataset.n, 1); save(t); show(); },
@@ -565,6 +580,12 @@ function onEdit(e, done) {
 app.addEventListener('toggle', e => { if (e.target.id === 'codet') S.coOpen = e.target.open; if (e.target.id === 'factsall') S.factsOpen = e.target.open; }, true);
 app.addEventListener('input', e => onEdit(e, false)); app.addEventListener('change', e => onEdit(e, true));
 app.addEventListener('submit', async e => {
+  if (e.target.id === 'creditform') {
+    e.preventDefault(); const v = $('#creditamt').value.replace(/[$,\s]/g, ''), n = Number(v); if (!v || !(n >= 0 && n <= 1e6)) return toast('Enter the balance as a number, such as 25.40.');
+    const b = e.target.querySelector('.main'); b.disabled = true;
+    try { S.credit = await HUBCREDIT.set(n); S.creditEdit = false; document.activeElement?.blur(); drawCredit(); toast('Balance saved.'); } catch { b.disabled = false; toast('That was not saved. Try again.'); }
+    return;
+  }
   e.preventDefault(); const t = cur(), q = $('#q').value.trim(); if (!q || !await usable()) return;
   const h = S.chat[t.id] = S.chat[t.id] || [], b = e.target.querySelector('button'), box = $('#chat'); b.disabled = true;
   if (!h.length) box.textContent = ''; const add = (c, s) => { const m = document.createElement('div'); m.className = 'msg ' + c; m.textContent = s; box.append(m); return m; }; add('me', q); const out = add('', 'Reading the tender…'); $('#q').value = '';

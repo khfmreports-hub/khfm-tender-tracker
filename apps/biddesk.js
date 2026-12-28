@@ -2,7 +2,8 @@
 // The pages in public/biddesk talk to this file through hub-bridge.js.
 //   biddesk_docs   tenders, company details, tasks, settings (JSON, one row each)
 //   biddesk_files  uploaded company documents
-//   biddesk_usage  one row for each use of the AI
+//   biddesk_usage  one row for each use of the AI, with its cost in US dollars
+//   biddesk_credit the credit balance an admin typed in; what is left = that, less the use since then
 // The AI needs ANTHROPIC_API_KEY in Render > Environment. The key stays on the server.
 const express = require('express');
 const path = require('path');
@@ -13,6 +14,14 @@ const { appGuard } = require('../auth');
 
 const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
 const DEFAULT_MODEL = MODELS.includes(process.env.BIDDESK_MODEL) ? process.env.BIDDESK_MODEL : 'claude-sonnet-5-6';
+// US dollars for a million tokens, from https://platform.claude.com/docs/en/about-claude/pricing (Dec 2026).
+// Claude has no way for a program to read the credit balance, so the Hub works out the use itself.
+const PRICE = { 'claude-opus-5-6': { in: 4, write: 5, read: .2, out: 20 }, 'claude-sonnet-5-6': { in: 2, write: 2.5, read: .1, out: 10 }, 'claude-haiku-5-5': { in: .1, write: .125, read: .01, out: .5 } };
+const SEARCH_PRICE = .01; // one web search
+function costOf(model, u) {
+  const p = PRICE[model], long = model === 'claude-haiku-5-5' && u.fresh + u.write + u.read > 100000 ? 5 : 1; // Haiku costs more for long prompts
+  return (u.fresh * p.in + u.write * p.write + u.read * p.read + u.output * p.out) * long / 1e6 + u.searches * SEARCH_PRICE;
+}
 const DAILY_LIMIT = Number(process.env.BIDDESK_DAILY_LIMIT) || 400; // AI requests a day for everyone together
 const API_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 const FILE_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg']);
@@ -51,7 +60,16 @@ async function init() {
       at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS biddesk_usage_at ON biddesk_usage (at);
+    ALTER TABLE biddesk_usage ADD COLUMN IF NOT EXISTS cost NUMERIC;
+    CREATE TABLE IF NOT EXISTS biddesk_credit (
+      id BIGSERIAL PRIMARY KEY,
+      amount NUMERIC NOT NULL,
+      set_by INTEGER,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
   `);
+  // Use from before costs were kept: full price, as the reused part was not recorded.
+  for (const [model, p] of Object.entries(PRICE)) await pool.query('UPDATE biddesk_usage SET cost = (COALESCE(input_tokens, 0) * $2::numeric + COALESCE(output_tokens, 0) * $3::numeric) / 1000000 WHERE cost IS NULL AND model = $1', [model, p.in, p.out]);
 }
 
 // Turns the page's request into messages for the Claude API.
@@ -82,7 +100,8 @@ function toMessages(input, images, pdf) {
 }
 
 // One streamed answer. Calls onText with each new piece.
-async function askOnce(body, signal, onText) {
+// usage is filled in as the answer arrives, so a stopped answer is counted too.
+async function askOnce(body, signal, onText, usage) {
   let r;
   for (let go = 0; ; go++) {
   r = await fetch(API_URL + '/v1/messages', {
@@ -103,7 +122,7 @@ async function askOnce(body, signal, onText) {
     const credit = /credit balance|billing/i.test(t);
     throw { code: r.status === 401 || r.status === 403 ? 'bad_key' : credit ? 'no_credit' : r.status === 429 || r.status === 529 ? 'rate_limited' : 'upstream_error' };
   }
-  const blocks = [], json = {}, usage = { input: 0, output: 0 };
+  const blocks = [], json = {};
   let stop = null, buf = '';
   const dec = new TextDecoder();
   for await (const chunk of r.body) {
@@ -113,22 +132,22 @@ async function askOnce(body, signal, onText) {
       const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
       if (!line.startsWith('data:')) continue;
       let e; try { e = JSON.parse(line.slice(5)); } catch { continue; }
-      if (e.type === 'message_start') { const u = e.message.usage || {}; usage.input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0); }
+      if (e.type === 'message_start') { const u = e.message.usage || {}; usage.fresh = u.input_tokens || 0; usage.read = u.cache_read_input_tokens || 0; usage.write = u.cache_creation_input_tokens || 0; }
       else if (e.type === 'content_block_start') { blocks[e.index] = { ...e.content_block }; if (e.content_block.type === 'server_tool_use') json[e.index] = ''; }
       else if (e.type === 'content_block_delta') {
         const b = blocks[e.index], d = e.delta; if (!b) continue;
-        if (d.type === 'text_delta') { b.text = (b.text || '') + d.text; onText(d.text); }
+        if (d.type === 'text_delta') { b.text = (b.text || '') + d.text; usage.output += d.text.length / 3.5; onText(d.text); } // a guess until the real count comes at the end
         else if (d.type === 'thinking_delta') b.thinking = (b.thinking || '') + d.thinking;
         else if (d.type === 'signature_delta') b.signature = d.signature;
         else if (d.type === 'input_json_delta' && e.index in json) json[e.index] += d.partial_json;
         else if (d.type === 'citations_delta') (b.citations = b.citations || []).push(d.citation);
       } else if (e.type === 'content_block_stop') { if (e.index in json) { try { blocks[e.index].input = JSON.parse(json[e.index] || '{}'); } catch { /* keep as sent */ } } }
-      else if (e.type === 'message_delta') { stop = e.delta.stop_reason || stop; if (e.usage && e.usage.output_tokens) usage.output = e.usage.output_tokens; }
+      else if (e.type === 'message_delta') { stop = e.delta.stop_reason || stop; const u = e.usage || {}; if (u.output_tokens) usage.output = u.output_tokens; if (u.input_tokens) usage.fresh = u.input_tokens; if (u.cache_read_input_tokens) usage.read = u.cache_read_input_tokens; if (u.cache_creation_input_tokens) usage.write = u.cache_creation_input_tokens; if (u.server_tool_use) usage.searches = u.server_tool_use.web_search_requests || 0; }
       else if (e.type === 'error') throw { code: e.error && e.error.type === 'overloaded_error' ? 'rate_limited' : 'upstream_error' };
     }
   }
   if (!stop) throw { code: 'upstream_error' };
-  return { stop, usage, blocks: blocks.filter(Boolean) };
+  return { stop, blocks: blocks.filter(Boolean) };
 }
 
 function createBidDeskApp() {
@@ -197,6 +216,21 @@ function createBidDeskApp() {
     try { const { rowCount } = await pool.query('DELETE FROM biddesk_files WHERE id = $1', [req.params.id]); res.json({ deleted: rowCount > 0 }); } catch (e) { fail(res, e); }
   });
 
+  // ---------- AI credit ----------
+  const credit = async req => {
+    const { rows: [u] } = await pool.query(`SELECT COALESCE(SUM(cost), 0)::float AS used,
+      COALESCE(SUM(cost) FILTER (WHERE at >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'), 0)::float AS month FROM biddesk_usage`);
+    const { rows: [c] } = await pool.query('SELECT c.amount::float AS amount, c.at, (SELECT COALESCE(SUM(cost), 0) FROM biddesk_usage WHERE at > c.at)::float AS since FROM biddesk_credit c ORDER BY c.id DESC LIMIT 1');
+    return { used: u.used, month: u.month, left: c ? Math.max(0, c.amount - c.since) : null, amount: c ? c.amount : null, setAt: c ? c.at : null, canSet: !!req.user.isAdmin };
+  };
+  router.get('/api/credit', async (req, res) => { try { res.json(await credit(req)); } catch (e) { fail(res, e); } });
+  router.put('/api/credit', express.json(), async (req, res) => {
+    if (!req.user.isAdmin) return res.status(403).json({ code: 'not_granted', error: 'Only a KHFM admin can change this.' });
+    const n = req.body && req.body.amount;
+    if (typeof n !== 'number' || !(n >= 0 && n <= 1e6)) return res.status(400).json({ code: 'invalid_argument' });
+    try { await pool.query('INSERT INTO biddesk_credit (amount, set_by) VALUES ($1,$2)', [n.toFixed(2), req.user.id]); res.json(await credit(req)); } catch (e) { fail(res, e); }
+  });
+
   // ---------- AI ----------
   router.post('/api/ai', express.json({ limit: '25mb' }), async (req, res) => {
     if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ code: 'no_key' });
@@ -209,20 +243,23 @@ function createBidDeskApp() {
     res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     const send = o => { if (!res.destroyed) res.write(JSON.stringify(o) + '\n'); };
     send({ wait: 1 }); const beat = setInterval(() => send({ wait: 1 }), 15000);
-    let input_t = 0, output_t = 0;
+    const uses = [];
     try {
       let stop;
       for (let turn = 0; turn < 4; turn++) {
-        const r = await askOnce({ model: use, max_tokens: 64000, messages, ...(json ? { system: 'Your final reply is read by a program. It must be exactly one valid JSON value, as asked for in the message, with no words, headings or code fences around it.' } : {}), ...(webSearch ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8, user_location: { type: 'approximate', country: 'IN', timezone: 'Asia/Kolkata' } }] } : {}) }, ctl.signal, t => send({ t }));
-        input_t += r.usage.input; output_t += r.usage.output; stop = r.stop;
+        const u = { fresh: 0, write: 0, read: 0, output: 0, searches: 0 }; uses.push(u);
+        const r = await askOnce({ model: use, max_tokens: 64000, messages, ...(json ? { system: 'Your final reply is read by a program. It must be exactly one valid JSON value, as asked for in the message, with no words, headings or code fences around it.' } : {}), ...(webSearch ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8, user_location: { type: 'approximate', country: 'IN', timezone: 'Asia/Kolkata' } }] } : {}) }, ctl.signal, t => send({ t }), u);
+        stop = r.stop;
         if (stop !== 'pause_turn') break;
         messages.push({ role: 'assistant', content: r.blocks }); // a long search carries on
       }
       result = stop; send(stop === 'refusal' ? { error: 'refused' } : { done: 1, truncated: stop === 'max_tokens' || stop === 'pause_turn', model: use });
     } catch (e) { if (!ctl.signal.aborted) { result = 'failed: ' + (e.code || e.message); if (!e.code || e instanceof Error) console.error('BidDesk AI:', e.message); send({ error: e instanceof Error ? 'upstream_error' : e.code }); } }
-    clearInterval(beat); res.end();
-    console.log(`BidDesk AI ${use}: ${result}, ${Math.round((Date.now() - began) / 1000)}s, ${input_t} in, ${output_t} out${images ? `, ${images.length} pictures` : ''}${pdf ? ', PDF pages' : ''}`);
-    pool.query('INSERT INTO biddesk_usage (user_id, model, input_tokens, output_tokens) VALUES ($1,$2,$3,$4)', [req.user.id, use, input_t, output_t]).catch(e => console.error(e));
+    clearInterval(beat);
+    const input_t = uses.reduce((n, u) => n + u.fresh + u.write + u.read, 0), output_t = Math.round(uses.reduce((n, u) => n + u.output, 0)), cost = uses.reduce((n, u) => n + costOf(use, u), 0);
+    await pool.query('INSERT INTO biddesk_usage (user_id, model, input_tokens, output_tokens, cost) VALUES ($1,$2,$3,$4,$5)', [req.user.id, use, input_t, output_t, cost.toFixed(6)]).catch(e => console.error(e));
+    res.end();
+    console.log(`BidDesk AI ${use}: ${result}, ${Math.round((Date.now() - began) / 1000)}s, ${input_t} in, ${output_t} out, $${cost.toFixed(3)}${images ? `, ${images.length} pictures` : ''}${pdf ? ', PDF pages' : ''}`);
   });
 
   router.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));

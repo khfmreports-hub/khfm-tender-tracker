@@ -52,5 +52,6 @@ window.claude = (() => {
   const assets = { upload: async (blob, o = {}) => { const f = new FormData(); f.append('file', new File([blob], 'file', { type: o.type || blob.type })); return call('files', { method: 'POST', body: f }); }, delete: id => call('files/' + encodeURIComponent(id), { method: 'DELETE' }) };
   const downloads = { save: async ({ filename, data }) => { const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data])), a = document.createElement('a'); a.href = u; a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); return { status: 'saved' }; } };
   const status = call('status').catch(() => ({ ai: false }));
+  window.HUBCREDIT = { get: () => call('credit'), set: amount => call('credit', { method: 'PUT', json: { amount } }) };
   return { use: async n => n === 'db' ? db : n === 'assets' ? assets : n === 'downloads' ? downloads : n === 'sample' ? ((await status).ai ? ai : null) : null };
 })();
