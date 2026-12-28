@@ -5,11 +5,12 @@
 const crypto = require('crypto');
 const { pool } = require('./db');
 
-const APPS = ['report', 'tracker', 'tenders'];
+const APPS = ['report', 'tracker', 'tenders', 'biddesk'];
 const APP_ROLES = {
   report: ['admin', 'payroll', 'procurement'],
   tracker: ['admin', 'housekeeping', 'pest_control'],
   tenders: ['admin', 'entry'],
+  biddesk: ['admin'],
 };
 
 async function init() {
@@ -27,6 +28,7 @@ async function init() {
       last_login_at TIMESTAMPTZ
     );
   `);
+  await pool.query('ALTER TABLE hub_users ADD COLUMN IF NOT EXISTS biddesk_role TEXT');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS app_docs (
       key TEXT PRIMARY KEY,
@@ -93,7 +95,7 @@ function publicUser(r) {
     username: r.username,
     name: r.name || '',
     isAdmin: !!r.is_admin,
-    roles: { report: r.report_role || null, tracker: r.tracker_role || null, tenders: r.tenders_role || null },
+    roles: { report: r.report_role || null, tracker: r.tracker_role || null, tenders: r.tenders_role || null, biddesk: r.biddesk_role || null },
     lastLoginAt: r.last_login_at,
   };
 }
@@ -204,9 +206,9 @@ async function createUser({ username, name, password, isAdmin, roles }) {
   const r = cleanRoles(roles);
   try {
     const { rows } = await pool.query(
-      `INSERT INTO hub_users (username, name, password_hash, is_admin, report_role, tracker_role, tenders_role)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-      [u, name || null, hashPassword(password), !!isAdmin, r.report, r.tracker, r.tenders]
+      `INSERT INTO hub_users (username, name, password_hash, is_admin, report_role, tracker_role, tenders_role, biddesk_role)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [u, name || null, hashPassword(password), !!isAdmin, r.report, r.tracker, r.tenders, r.biddesk]
     );
     return publicUser(rows[0]);
   } catch (e) {
@@ -218,9 +220,9 @@ async function updateUser(id, { name, isAdmin, roles }) {
   const r = cleanRoles(roles);
   if (!isAdmin) await ensureAnotherAdmin(id);
   const { rows } = await pool.query(
-    `UPDATE hub_users SET name = $1, is_admin = $2, report_role = $3, tracker_role = $4, tenders_role = $5
-     WHERE id = $6 RETURNING *`,
-    [name || null, !!isAdmin, r.report, r.tracker, r.tenders, id]
+    `UPDATE hub_users SET name = $1, is_admin = $2, report_role = $3, tracker_role = $4, tenders_role = $5, biddesk_role = $6
+     WHERE id = $7 RETURNING *`,
+    [name || null, !!isAdmin, r.report, r.tracker, r.tenders, r.biddesk, id]
   );
   return publicUser(rows[0]);
 }

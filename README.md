@@ -10,6 +10,7 @@ with one sign-in page for everyone.
 | `/report/` | KHFM Report |
 | `/tracker/` | KHFM Tracker (Housekeeping & Pest Control) |
 | `/tenders/` | KHFM Tender Tracker |
+| `/biddesk/` | KHFM BidDesk: AI tender analysis |
 
 All data is kept in your existing Postgres database
 (`khfm-tender-tracker-db-prod`): tenders and price bids (already there),
@@ -23,6 +24,7 @@ picks, per person and per app:
 - **Report:** No access, Full access, Payroll, or Procurement (same sections as before)
 - **Tracker:** No access, Full access, Housekeeping, or Pest Control
 - **Tenders:** No access, Admin (can delete), or Entry (add/edit)
+- **BidDesk:** No access or Full access
 - **Admin** tick box: full access to everything, plus managing logins
 
 ## Deploy on Render
@@ -65,6 +67,19 @@ then share the new address.
 
 Expected cost: one Starter service (~$7/month) + the existing database
 (~$10.50/month) ≈ **$17.50/month**, down from about $31.
+
+## BidDesk
+BidDesk reads tenders with Claude, using KHFM's own API key. In Render →
+**Environment** add:
+
+| Key | Value |
+|---|---|
+| `ANTHROPIC_API_KEY` | A key from platform.claude.com (needed) |
+| `BIDDESK_DAILY_LIMIT` | Most AI requests a day for everyone, 400 if left out |
+| `BIDDESK_MODEL` | Model when a person picks Automatic, `claude-sonnet-5-6` if left out |
+
+Set a monthly spending limit on the key's account too. Tenders, documents and
+settings are kept in the same database, in tables starting with `biddesk_`.
 
 ## Backups
 Report and Tracker each still have **Access & backup → Download backup**
