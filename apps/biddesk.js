@@ -55,7 +55,7 @@ async function init() {
 }
 
 // Turns the page's request into messages for the Claude API.
-function toMessages(input, images) {
+function toMessages(input, images, pdf) {
   const list = typeof input === 'string' ? [{ role: 'user', content: input }] : input;
   if (!Array.isArray(list) || !list.length || list.length > 40) return null;
   const out = [];
@@ -74,15 +74,29 @@ function toMessages(input, images) {
     if (images.length > 5 || images.some(i => typeof i !== 'string')) return null;
     out[out.length - 1].content.unshift(...images.map(d => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d } })));
   }
+  if (pdf) {
+    if (typeof pdf !== 'string') return null;
+    out[out.length - 1].content.unshift({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf } });
+  }
   return out;
 }
 
 // One streamed answer. Calls onText with each new piece.
 async function askOnce(body, signal, onText) {
-  const r = await fetch(API_URL + '/v1/messages', {
+  let r;
+  for (let go = 0; ; go++) {
+  r = await fetch(API_URL + '/v1/messages', {
     method: 'POST', signal, body: JSON.stringify({ ...body, stream: true }),
     headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
   });
+    // New API accounts have low limits a minute, so wait and try again a few times.
+    if (![429, 529].includes(r.status) || go >= 4) break;
+    const wait = Math.min(60, Number(r.headers.get('retry-after')) || 5 * 2 ** go);
+    await r.text().catch(() => '');
+    console.log(`BidDesk AI busy (${r.status}), trying again in ${wait}s`);
+    await new Promise(done => setTimeout(done, wait * 1000));
+    if (signal.aborted) throw { code: 'cancelled' };
+  }
   if (!r.ok) {
     const t = await r.text().catch(() => '');
     console.error(`BidDesk AI error ${r.status}: ${t.slice(0, 400)}`);
@@ -177,7 +191,7 @@ function createBidDeskApp() {
     const f = req.file; if (!f || !f.size) return res.status(400).json({ code: 'invalid_request' });
     const b = f.buffer, real = b.slice(0, 1024).includes('%PDF') ? 'application/pdf' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : null;
     if (!FILE_TYPES.has(real)) return res.status(400).json({ code: 'unsupported_type' });
-    try { const id = crypto.randomBytes(16).toString('hex'); await pool.query('INSERT INTO biddesk_files (id, mimetype, size_bytes, data, uploaded_by) VALUES ($1,$2,$3,$4,$5)', [id, real, f.size, b, req.user.id]); res.status(201).json({ id, url: '/_blob/' + id, sizeBytes: f.size, contentType: real }); } catch (e) { fail(res, e); }
+    try { const id = crypto.randomBytes(16).toString('hex'); await pool.query('INSERT INTO biddesk_files (id, mimetype, size_bytes, data, uploaded_by) VALUES ($1,$2,$3,$4,$5)', [id, real, f.size, b, req.user.id]); console.log(`BidDesk file stored: ${real}, ${Math.round(f.size / 1024)} KB`); res.status(201).json({ id, url: '/_blob/' + id, sizeBytes: f.size, contentType: real }); } catch (e) { fail(res, e); }
   }));
   router.delete('/api/files/:id', async (req, res) => {
     try { const { rowCount } = await pool.query('DELETE FROM biddesk_files WHERE id = $1', [req.params.id]); res.json({ deleted: rowCount > 0 }); } catch (e) { fail(res, e); }
@@ -186,10 +200,11 @@ function createBidDeskApp() {
   // ---------- AI ----------
   router.post('/api/ai', express.json({ limit: '25mb' }), async (req, res) => {
     if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ code: 'no_key' });
-    const { input, images, model, webSearch } = req.body || {}, messages = toMessages(input, images);
+    const { input, images, pdf, json, model, webSearch } = req.body || {}, messages = toMessages(input, images, pdf);
     if (!messages) return res.status(400).json({ code: 'invalid_request' });
     try { const { rows } = await pool.query("SELECT COUNT(*)::int AS n FROM biddesk_usage WHERE at > now() - interval '1 day'"); if (rows[0].n >= DAILY_LIMIT) return res.status(429).json({ code: 'daily_limit' }); } catch (e) { return fail(res, e); }
-    const use = MODELS.includes(model) ? model : DEFAULT_MODEL, ctl = new AbortController();
+    const use = MODELS.includes(model) ? model : DEFAULT_MODEL, ctl = new AbortController(), began = Date.now();
+    let result = 'stopped by the page';
     res.on('close', () => { if (!res.writableEnded) ctl.abort(); });
     res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     const send = o => { if (!res.destroyed) res.write(JSON.stringify(o) + '\n'); };
@@ -198,14 +213,15 @@ function createBidDeskApp() {
     try {
       let stop;
       for (let turn = 0; turn < 4; turn++) {
-        const r = await askOnce({ model: use, max_tokens: 64000, messages, ...(webSearch ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8, user_location: { type: 'approximate', country: 'IN', timezone: 'Asia/Kolkata' } }] } : {}) }, ctl.signal, t => send({ t }));
+        const r = await askOnce({ model: use, max_tokens: 64000, messages, ...(json ? { system: 'Your final reply is read by a program. It must be exactly one valid JSON value, as asked for in the message, with no words, headings or code fences around it.' } : {}), ...(webSearch ? { tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8, user_location: { type: 'approximate', country: 'IN', timezone: 'Asia/Kolkata' } }] } : {}) }, ctl.signal, t => send({ t }));
         input_t += r.usage.input; output_t += r.usage.output; stop = r.stop;
         if (stop !== 'pause_turn') break;
         messages.push({ role: 'assistant', content: r.blocks }); // a long search carries on
       }
-      send(stop === 'refusal' ? { error: 'refused' } : { done: 1, truncated: stop === 'max_tokens' || stop === 'pause_turn', model: use });
-    } catch (e) { if (!ctl.signal.aborted) { if (!e.code || e instanceof Error) console.error('BidDesk AI:', e.message); send({ error: e instanceof Error ? 'upstream_error' : e.code }); } }
+      result = stop; send(stop === 'refusal' ? { error: 'refused' } : { done: 1, truncated: stop === 'max_tokens' || stop === 'pause_turn', model: use });
+    } catch (e) { if (!ctl.signal.aborted) { result = 'failed: ' + (e.code || e.message); if (!e.code || e instanceof Error) console.error('BidDesk AI:', e.message); send({ error: e instanceof Error ? 'upstream_error' : e.code }); } }
     clearInterval(beat); res.end();
+    console.log(`BidDesk AI ${use}: ${result}, ${Math.round((Date.now() - began) / 1000)}s, ${input_t} in, ${output_t} out${images ? `, ${images.length} pictures` : ''}${pdf ? ', PDF pages' : ''}`);
     pool.query('INSERT INTO biddesk_usage (user_id, model, input_tokens, output_tokens) VALUES ($1,$2,$3,$4)', [req.user.id, use, input_t, output_t]).catch(e => console.error(e));
   });
 

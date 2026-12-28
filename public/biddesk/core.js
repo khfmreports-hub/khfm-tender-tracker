@@ -154,7 +154,17 @@ manpower: every staff category with numbers; do not list the same staff twice. b
     for (const r of now || []) { const o = m.get(norm(r[key])); if (!o) out.push({ kind: 'added', name: r[key], to: field ? r[field] : '' }); else { m.delete(norm(r[key])); if (field && String(o[field] ?? '') !== String(r[field] ?? '')) out.push({ kind: 'changed', name: r[key], from: o[field], to: r[field] }); } }
     for (const o of m.values()) out.push({ kind: 'removed', name: o[key], from: field ? o[field] : '' }); return out;
   }
-  function parse(t) { t = String(t).trim(); const f = /```(?:json)?\s*([\s\S]*?)```/.exec(t), i = t.search(/[[{]/), j = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']')); for (const x of [t, f && f[1], i >= 0 && t.slice(i, j + 1)]) if (x) try { return JSON.parse(x); } catch {} throw { code: 'invalid_json' }; }
+  // Finds the JSON in a reply, even with words or [[PAGE 1]] marks around it: the longest piece that parses.
+  function parse(t) {
+    t = String(t).trim(); try { return JSON.parse(t); } catch {}
+    let best = null, size = 0;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== '[' && t[i] !== '{') continue; let depth = 0, str = false, k = i;
+      for (; k < t.length; k++) { const ch = t[k]; if (str) { if (ch === '\\') k++; else if (ch === '"') str = false; } else if (ch === '"') str = true; else if (ch === '[' || ch === '{') depth++; else if ((ch === ']' || ch === '}') && !--depth) break; }
+      if (k >= t.length || k - i < size) continue; try { best = JSON.parse(t.slice(i, k + 1)); size = k - i; i = k; } catch {}
+    }
+    if (best && typeof best === 'object') return best; throw { code: 'invalid_json' };
+  }
 
   const SAMPLE = [
     `SAMPLE TENDER (made up for trying the app)\nWestern City Institute of Technology, Pune\nNotice Inviting Tender No. WCIT/ADMIN/HK/2027/04\nName of work: Mechanised housekeeping and allied manpower services for academic blocks and hostels for a period of 24 months, extendable by 12 months on satisfactory performance.\nEstimated cost: Rs. 4,20,00,000 for 24 months excluding GST.\nEMD: Rs. 8,40,000 by bank guarantee or online payment. MSEs holding a valid Udyam certificate are exempt.\nTender fee: Rs. 5,000 non-refundable.\nPre-bid meeting: DATE1 at 11:00 hrs. Last date for submission of bids: DATE2 up to 15:00 hrs. Technical bids open on DATE3 at 15:30 hrs.\nBids to be submitted online on the CPP Portal in two covers. Bid validity 120 days.`,

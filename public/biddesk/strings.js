@@ -1,5 +1,9 @@
 // Labels the app can show in other languages.
 window.UI = [
+"Already added",
+"Separate and read it again",
+"Separate and read again",
+"Leave it as it is",
 "At a glance",
 "Bidding as",
 "Who you bid as",

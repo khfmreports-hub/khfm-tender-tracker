@@ -37,7 +37,8 @@ window.claude = (() => {
   async function ai(input, o = {}) {
     let text = '', end = null, r; const stop = () => ({ code: 'cancelled', message: 'Stopped', text });
     const images = o.images ? await Promise.all([].concat(o.images instanceof FileList ? [...o.images] : o.images).map(shrink)).catch(() => { throw { code: 'image_rejected', message: 'Picture could not be read' }; }) : undefined;
-    try { r = await fetch(API + 'ai', { method: 'POST', credentials: 'same-origin', signal: o.signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ input, images, model: o.model, webSearch: !!o.webSearch }) }); } catch { throw o.signal?.aborted ? stop() : { code: 'upstream_error', message: 'No connection' }; }
+    const pdf = o.pdf ? await new Promise((y, n) => { const f = new FileReader(); f.onload = () => y(String(f.result).split(',')[1]); f.onerror = () => n({ code: 'image_rejected' }); f.readAsDataURL(o.pdf); }) : undefined;
+    try { r = await fetch(API + 'ai', { method: 'POST', credentials: 'same-origin', signal: o.signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ input, images, pdf, json: !!o.json, model: o.model, webSearch: !!o.webSearch }) }); } catch { throw o.signal?.aborted ? stop() : { code: 'upstream_error', message: 'No connection' }; }
     if (r.status === 401) { location.href = '/login?next=/biddesk/'; throw { code: 'session_expired' }; }
     if (!r.ok) { const d = await r.json().catch(() => ({})); throw { code: d.code === 'quota_exceeded' ? 'prompt_too_large' : d.code || 'upstream_error', message: '' }; }
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
