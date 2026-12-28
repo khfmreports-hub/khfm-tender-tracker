@@ -1,5 +1,6 @@
 // Labels the app can show in other languages.
 window.UI = [
+"One-page PDF",
 "Make it shorter",
 "Wage increases",
 "Penalties",
