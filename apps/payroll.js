@@ -196,7 +196,11 @@ function createPayrollApp() {
     send(res, `${names[kind]}_${m}${draft}.xlsx`, XLSX, await excel.exportFile(kind, slips, m));
   }));
   // ---------- SBI payment file ----------
-  router.get('/api/bank/:month', h(async req => { const b = (await data.getSettings()).bank; return { ...sbi.summary(await data.getSlips(req.params.month)), ready: !!(b.debitAccount && b.debitBranch), ending: b.debitAccount.slice(-4) }; }));
+  const madeFiles = async () => ({ last: 0, made: [], ...await require('../store').getDoc('payroll_sbi_files') });
+  router.get('/api/bank/:month', h(async req => {
+    const m = data.checkMonth(req.params.month), b = (await data.getSettings()).bank, f = await madeFiles();
+    return { ...sbi.summary(await data.getSlips(m, siteId(req))), ready: !!(b.debitAccount && b.debitBranch), ending: b.debitAccount.slice(-4), next: f.last ? f.last + 1 : '', made: f.made.filter(x => x.month === m) };
+  }));
   router.put('/api/bank', admin, h(async req => {
     const s = data.cleanSettings({ ...await data.getSettings(), bank: req.body || {} });
     if (!s.bank.debitAccount || !s.bank.debitBranch) throw data.fail('Enter the account number and branch code.');
@@ -207,9 +211,13 @@ function createPayrollApp() {
     if (!run || run.status !== 'locked') throw data.fail('Close the month first.');
     if (!bank.debitAccount || !bank.debitBranch) throw data.fail('Enter the account salaries are paid from first.');
     if (!on || on < new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)) throw data.fail('Choose today or a later payment date.');
-    const slips = await data.getSlips(m), text = sbi.file(slips, kind, on, m, bank); if (!text) throw data.fail('No one to pay in this file.');
-    const t = sbi.summary(slips)[kind]; await data.audit(user(req), `SBI file for ${m}, ${kind === 'sbi' ? 'SBI accounts' : 'other banks'}: ${t.people} people, ${t.total}`);
-    send(res, `SBI_salary_${m}_${kind === 'sbi' ? 'SBI_accounts' : 'other_banks'}.txt`, 'text/plain; charset=us-ascii', text);
+    const no = Number(req.query.no); if (!Number.isInteger(no) || no < 1 || no > 99999999) throw data.fail('Enter the file number.');
+    const f = await madeFiles(); if (f.made.some(x => x.no === no)) throw data.fail(`File number ${no} is already used. Use ${f.last + 1}.`);
+    const site = siteId(req), slips = await data.getSlips(m, site), text = sbi.file(slips, kind, on, bank, no, (await data.getSettings()).company.name); if (!text) throw data.fail('No one to pay in this file.');
+    const t = sbi.summary(slips)[kind], where = site ? slips[0].site.name : 'All sites', what = kind === 'sbi' ? 'SBI accounts' : 'other banks';
+    await require('../store').setDoc('payroll_sbi_files', { last: Math.max(f.last, no), made: [...f.made, { no, month: m, kind, site: where, people: t.people, total: t.total, date: on }].slice(-2000) });
+    await data.audit(user(req), `SBI file ${no} for ${m}, ${where}, ${what}: ${t.people} people, ${t.total}`);
+    send(res, `SBI_${no}_${where.replace(/[^A-Za-z0-9]+/g, '_')}_${m}_${kind === 'sbi' ? 'SBI' : 'NEFT'}.txt`, 'text/plain; charset=us-ascii', text);
   }));
   router.get('/payslips/:month', office, h(async (req, res) => {
     const m = data.checkMonth(req.params.month), run = await data.getRun(m), emp = Number(req.query.employee) || null, site = siteId(req);

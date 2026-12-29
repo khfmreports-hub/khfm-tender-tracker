@@ -88,7 +88,7 @@ settings are kept in the same database, in tables starting with `biddesk_`.
 3. Look at the total and the "things to check", then press "Salary is correct".
 4. Download the SBI file (Notepad), payslips, wage register, PF and ESIC files.
 
-**SBI file:** `account#branch code or IFSC#date#debit#credit#reference#description#NEFT`,
+**SBI file:** `account#IFSC#date#debit#credit#file number#name#NEFT#` (no `NEFT#` for SBI accounts),
 one debit line then one line per person. SBI accounts and other banks are separate files.
 It must match the file structure set in YONO Business; try a small test file first.
 The app only makes the file. Uploading and approving happen in YONO Business.

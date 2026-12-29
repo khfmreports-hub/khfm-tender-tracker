@@ -61,13 +61,13 @@ const under=t=>allowed().includes(t)?t:t==='join'?'emp':t==='att'?'run':'more';
 $('#tabs').onclick=e=>e.target.dataset.t&&go(e.target.dataset.t);
 
 // ---------- Monthly payroll ----------
-let tried='';
+let tried='',paySite='';
 async function viewRun(){
  let d=await api('run/'+month);const adm=me.role==='admin';
  // Salaries are worked out by themselves whenever something has changed.
  const key=month+(d.run?d.run.calculatedAt+d.run.stale:'')+d.entered;
  if(d.entered&&(!d.run||d.run.stale&&d.run.status!=='locked')&&tried!==key){tried=key;$('#main').innerHTML='<p>Working out salaries…</p>';await api(`run/${month}/calculate`,'POST');d=await api('run/'+month)}
- const r=d.run,t=d.totals,lock=r&&r.status==='locked',bad=(d.issues||[]).some(i=>i.bad),[cmp,bk]=r?await Promise.all([api(`run/${month}/compare`),lock?api('bank/'+month):null]):[];
+ const r=d.run,t=d.totals,lock=r&&r.status==='locked',bad=(d.issues||[]).some(i=>i.bad),[cmp,bk]=r?await Promise.all([api(`run/${month}/compare`),lock?api(`bank/${month}?site=${paySite}`):null]):[];
  const step=(n,ok,now,title,body)=>`<section class="step ${ok?'ok':now?'now':''}"><b>${ok?'✓':n}</b><div><h2>${title}</h2>${body}</div></section>`,btn=(k,l,c='s')=>`<button class="b ${c}" data-x="${k}">${l}</button>`;
  $('#main').innerHTML=`<div class="row sp"><h1>Salary</h1>${monthBox()}</div>
  ${step(1,d.entered&&!d.missing,!d.entered,'Attendance',`${d.entered?`<p>${d.entered.toLocaleString('en-IN')} people entered${d.missing?`, <b>${d.missing.toLocaleString('en-IN')} left</b>`:''}</p>`:''}
@@ -77,9 +77,10 @@ async function viewRun(){
   <details><summary>See details</summary><table><tbody>${[['Gross salary',t.gross],['PF to deposit',t.pfTotal],['ESIC to deposit',t.esiTotal],['Professional tax',t.pt],['Labour welfare fund',t.lwfTotal],['Income tax',t.tds]].filter(x=>x[1]).map(([a,b])=>`<tr><td>${a}</td><td class="n">${inr(b)}</td></tr>`).join('')}</tbody></table>${cmp?cmpView(cmp):''}<label>See each person at<select id="ss">${siteOpts('','Choose a site')}</select></label><div class="scroll" id="sl"></div></details>
   ${r.stale&&!lock?'<p class="late">Something changed after this was worked out.</p><div><button class="b" id="calc">Work it out again</button></div>':''}
   ${lock?'':`<div class="row"><button class="b s" data-reg>See wage register</button>${adm?`<button class="b r" id="lock" ${bad||r.stale?'disabled':''}>Salary is correct</button>`:''}</div>${adm?'':'<p class="mut">A payroll admin confirms the salary.</p>'}`}`:'<p class="mut">The total comes here after attendance.</p>')}
- ${step(3,false,lock,'Pay',lock?`<div class="f" style="margin:0"><label>Payment date<input type="date" id="pdt" min="${local()}" value="${local()}"></label></div>
+ ${step(3,false,lock,'Pay',lock?`<div class="f" style="margin:0"><label>Pay for<select id="ps">${siteOpts(paySite,'All sites')}</select></label><label>Payment date<input type="date" id="pdt" min="${local()}" value="${local()}"></label><label>File number<input id="fno" inputmode="numeric" value="${bk.next}" placeholder="Next after your last one"></label></div>
   <div class="row">${bk.sbi.people?`<button class="b r" data-bk="sbi">SBI file: SBI accounts</button>`:''}${bk.other.people?`<button class="b r" data-bk="other">SBI file: other banks</button>`:''}</div>
   <p class="mut">${[bk.sbi.people&&`SBI accounts: ${bk.sbi.people} people, ${inr(bk.sbi.total)}`,bk.other.people&&`Other banks: ${bk.other.people} people, ${inr(bk.other.total)}`].filter(Boolean).join('<br>')}${bk.ready?`<br>Paid from account ending ${esc(bk.ending)}. ${adm?'<button class="lnk" id="ba" style="padding:0">Change</button>':''}`:''}</p>
+  ${bk.made.length?`<details open><summary>Files already made this month: ${bk.made.length}</summary>${bk.made.map(x=>`<div class="iss">${x.no} · ${esc(x.site)} <span class="mut">${x.kind==='sbi'?'SBI accounts':'Other banks'}, ${x.people} people, ${inr(x.total)}</span></div>`).join('')}</details>`:''}
   ${bk.left.people?`<details><summary class="late">${bk.left.people} not in the files, ${inr(bk.left.total)}</summary>${bk.left.rows.map(x=>`<div class="iss">${esc(x.name)} <span class="mut">${esc(x.code)} · ${inr(x.net)}<br>${esc(x.why)}</span></div>`).join('')}</details>`:''}
   <div class="row"><button class="b s" id="slips">Payslips</button><button class="b s" data-reg>Wage register</button>${btn('ecr','PF file')}${btn('esic','ESIC file')}</div>
   <details><summary>More</summary><div class="row">${btn('formxvii','Wage register in Excel')}${btn('billing','Client billing')}${btn('pf','PF working')}${btn('ptlwf','PT and LWF')}${btn('bank','Bank list in Excel')}</div><div class="row"><label>Files for<select id="fs">${siteOpts('','All sites')}</select></label><label>Salary paid on<input type="date" id="po" value="${esc(r.paidOn||'')}"></label>${adm?'<button class="b s" id="unlock">Open the month again</button>':''}</div></details>`
@@ -88,7 +89,7 @@ async function viewRun(){
  if($('#up')){$('#up').onclick=()=>pickFile(`attendance/${month}/import`,async x=>{await viewRun();say(`Attendance loaded for ${x.employees} people.`)});$('#tpl').onclick=e=>download(`attendance/${month}/template`,e.target)}
  const act=(id,path,ok,q)=>{const b=$('#'+id);if(b)b.onclick=()=>{if(q&&!confirm(q))return;run(async()=>{b.textContent='Working…';try{await api(`run/${month}/${path}`,'POST');say(ok)}finally{await viewRun()}},b)}};
  act('calc','calculate','Done.');act('lock','lock','Done. Your files are ready.','Is the salary correct? Attendance and salaries are fixed after this.');act('unlock','unlock','The month is open again.','Open this month again? Files already sent to the bank, EPFO or ESIC may no longer match.');
- $$('[data-bk]').forEach(b=>b.onclick=()=>{if(!bk.ready)return adm?bankDialog():say('Ask a payroll admin to enter the company bank account first.',true);download(`bank/${month}/${b.dataset.bk}?date=${$('#pdt').value}`,b)});if($('#ba'))$('#ba').onclick=bankDialog;
+ $$('[data-bk]').forEach(b=>b.onclick=()=>{if(!bk.ready)return adm?bankDialog():say('Ask a payroll admin to enter the company bank account first.',true);const w=paySite?sites.find(s=>String(s.id)===paySite)?.name:'All sites',old=bk.made.find(x=>x.kind===b.dataset.bk&&(x.site===w||x.site==='All sites'||w==='All sites'));if(!$('#fno').value.trim()){say('Enter the file number first.',true);return $('#fno').focus()}if(old&&!confirm(`File ${old.no} for ${old.site} was already made this month. Uploading both would pay people twice. Make another file?`))return;run(async()=>{await download(`bank/${month}/${b.dataset.bk}?site=${paySite}&date=${$('#pdt').value}&no=${$('#fno').value.trim()}`,b);await viewRun()})});if($('#ps'))$('#ps').onchange=e=>{paySite=e.target.value;run(viewRun)};if($('#ba'))$('#ba').onclick=bankDialog;
  const one=()=>$('#fs')?$('#fs').value:'';
  if($('#po'))$('#po').onchange=e=>run(async()=>{await api(`run/${month}/paid-on`,'PUT',{date:e.target.value});say('Payment date saved.')});
  $$('[data-reg]').forEach(b=>b.onclick=()=>{if(!one()&&t.employees>600)return pickSite();open(`/payroll/register/${month}?site=${one()}`)});
@@ -97,7 +98,7 @@ async function viewRun(){
  if($('#ss'))$('#ss').onchange=e=>e.target.value&&run(async()=>{const x=await api(`run/${month}/slips?site=${e.target.value}`);$('#sl').innerHTML=x.length?`<table><thead><tr><th>Name</th><th class="n">Days</th><th class="n">To pay</th><th></th></tr></thead><tbody>${x.map(s=>`<tr><td>${esc(s.name)}</td><td class="n">${s.days}</td><td class="n"><b>${inr(s.net)}</b></td><td><a target="_blank" href="/payroll/payslips/${month}?employee=${s.employee_id}">Payslip</a></td></tr>`).join('')}</tbody></table>`:'<p class="mut">No one at this site this month.</p>'});
 }
 function bankDialog(){
- $('#dform').innerHTML=`<h2>Account salaries are paid from</h2><div class="f"><label>KHFM's SBI account number<input name="debitAccount" inputmode="numeric" autocomplete="off" required></label><label>Branch code (5 digits)<input name="debitBranch" inputmode="numeric" maxlength="5" autocomplete="off" required></label><label>Separator set in YONO Business<select name="separator"><option value="#">#</option><option value="|">|</option></select></label></div><div class="row"><button class="b r" type="submit">Save</button><button class="b s" type="button" id="cx">Cancel</button></div>`;
+ $('#dform').innerHTML=`<h2>Account salaries are paid from</h2><div class="f"><label>KHFM's SBI account number<input name="debitAccount" inputmode="numeric" autocomplete="off" required></label><label>Branch code (5 digits)<input name="debitBranch" inputmode="numeric" maxlength="5" autocomplete="off" required></label></div><div class="row"><button class="b r" type="submit">Save</button><button class="b s" type="button" id="cx">Cancel</button></div>`;
  $('#cx').onclick=()=>$('#dlg').close();$('#dform').onsubmit=e=>{e.preventDefault();run(async()=>{await api('bank','PUT',Object.fromEntries(new FormData(e.target)));$('#dlg').close();await viewRun();say('Saved. Now download the SBI file.')},$('[type=submit]',e.target))};$('#dlg').showModal();
 }
 async function viewDue(){
