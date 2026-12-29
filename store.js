@@ -5,12 +5,13 @@
 const crypto = require('crypto');
 const { pool } = require('./db');
 
-const APPS = ['report', 'tracker', 'tenders', 'biddesk'];
+const APPS = ['report', 'tracker', 'tenders', 'biddesk', 'payroll'];
 const APP_ROLES = {
   report: ['admin', 'payroll', 'procurement'],
   tracker: ['admin', 'housekeeping', 'pest_control'],
   tenders: ['admin', 'entry'],
   biddesk: ['admin'],
+  payroll: ['admin', 'payroll', 'attendance'],
 };
 
 async function init() {
@@ -24,11 +25,13 @@ async function init() {
       report_role TEXT,
       tracker_role TEXT,
       tenders_role TEXT,
+      payroll_role TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       last_login_at TIMESTAMPTZ
     );
   `);
   await pool.query('ALTER TABLE hub_users ADD COLUMN IF NOT EXISTS biddesk_role TEXT');
+  await pool.query('ALTER TABLE hub_users ADD COLUMN IF NOT EXISTS payroll_role TEXT');
   await pool.query(`
     CREATE TABLE IF NOT EXISTS app_docs (
       key TEXT PRIMARY KEY,
@@ -95,13 +98,15 @@ function publicUser(r) {
     username: r.username,
     name: r.name || '',
     isAdmin: !!r.is_admin,
-    roles: { report: r.report_role || null, tracker: r.tracker_role || null, tenders: r.tenders_role || null, biddesk: r.biddesk_role || null },
+    roles: { report: r.report_role || null, tracker: r.tracker_role || null, tenders: r.tenders_role || null, biddesk: r.biddesk_role || null, payroll: r.payroll_role || null },
     lastLoginAt: r.last_login_at,
   };
 }
-// The role a user has in one app. Hub admins are admins everywhere.
+// The role a user has in one app. Hub admins are admins everywhere except
+// Payroll, which shows salaries and bank details and is always given by name.
 function roleFor(user, app) {
   if (!user) return null;
+  if (app === 'payroll') return user.roles.payroll || null;
   if (user.isAdmin) return 'admin';
   return user.roles[app] || null;
 }
@@ -206,9 +211,9 @@ async function createUser({ username, name, password, isAdmin, roles }) {
   const r = cleanRoles(roles);
   try {
     const { rows } = await pool.query(
-      `INSERT INTO hub_users (username, name, password_hash, is_admin, report_role, tracker_role, tenders_role, biddesk_role)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [u, name || null, hashPassword(password), !!isAdmin, r.report, r.tracker, r.tenders, r.biddesk]
+      `INSERT INTO hub_users (username, name, password_hash, is_admin, report_role, tracker_role, tenders_role, biddesk_role, payroll_role)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [u, name || null, hashPassword(password), !!isAdmin, r.report, r.tracker, r.tenders, r.biddesk, r.payroll]
     );
     return publicUser(rows[0]);
   } catch (e) {
@@ -220,9 +225,9 @@ async function updateUser(id, { name, isAdmin, roles }) {
   const r = cleanRoles(roles);
   if (!isAdmin) await ensureAnotherAdmin(id);
   const { rows } = await pool.query(
-    `UPDATE hub_users SET name = $1, is_admin = $2, report_role = $3, tracker_role = $4, tenders_role = $5, biddesk_role = $6
-     WHERE id = $7 RETURNING *`,
-    [name || null, !!isAdmin, r.report, r.tracker, r.tenders, r.biddesk, id]
+    `UPDATE hub_users SET name = $1, is_admin = $2, report_role = $3, tracker_role = $4, tenders_role = $5, biddesk_role = $6, payroll_role = $7
+     WHERE id = $8 RETURNING *`,
+    [name || null, !!isAdmin, r.report, r.tracker, r.tenders, r.biddesk, r.payroll, id]
   );
   return publicUser(rows[0]);
 }

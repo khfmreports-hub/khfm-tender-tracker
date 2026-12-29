@@ -2,7 +2,7 @@
 // each app. Every app's pages and API go through appGuard().
 const store = require('./store');
 
-const APP_LABELS = { report: 'KHFM Report', tracker: 'KHFM Tracker', tenders: 'KHFM Tender Tracker', biddesk: 'KHFM BidDesk' };
+const APP_LABELS = { report: 'KHFM Report', tracker: 'KHFM Tracker', tenders: 'KHFM Tender Tracker', biddesk: 'KHFM BidDesk', payroll: 'KHFM Payroll' };
 
 // Recent activity per app, for each app's "Who's logged in" list.
 // key: `${app}:${sessionId}` -> { name, role, loginAt, lastActive }

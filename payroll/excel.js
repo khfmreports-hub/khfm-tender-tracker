@@ -1,0 +1,226 @@
+// Excel templates, imports and the monthly files (registers, PF, ESIC, bank…).
+const ExcelJS = require('exceljs');
+const data = require('./data');
+const { COMPONENTS, LABELS, daysInMonth, rupee } = require('./calc');
+
+const SETUP = {
+  Sites: [['code', 'Site code'], ['name', 'Site name'], ['client', 'Client'], ['state', 'State'], ['day_basis', 'Day basis (26 or calendar)'],
+    ['bill_mode', 'Billing (rate or cost)'], ['service_pct', 'Service charge %'], ['gst_pct', 'GST %'], ['bonus_mode', 'Bonus paid (yearly or monthly)']],
+  'Wage rates': [['site', 'Site code'], ['designation', 'Designation'], ['rate_type', 'Rate type (monthly or daily)'],
+    ...COMPONENTS.map(k => [k, LABELS[k]]), ['ot_rate', 'OT rate per hour'], ['bill_rate', 'Bill rate'], ['bill_ot_rate', 'Bill OT rate per hour'], ['min_wage', 'Minimum wage per month'], ['ot_day_rate', 'OT rate per day'], ['duties', 'Nature of duties']],
+  Employees: [['code', 'Employee code'], ['name', 'Name'], ['father_name', 'Father / husband name'], ['gender', 'Gender (M or F)'], ['dob', 'Date of birth'],
+    ['doj', 'Date of joining'], ['dol', 'Date of leaving'], ['site', 'Site code'], ['designation', 'Designation'], ['phone', 'Phone'], ['uan', 'UAN'],
+    ['esic_no', 'ESIC number'], ['bank_account', 'Bank account'], ['ifsc', 'IFSC'], ['bank_name', 'Bank name'], ['pf_applicable', 'PF (yes or no)'], ['pf_basis', 'PF on (ceiling or actual)'],
+    ['eps_member', 'Pension EPS (yes or no)'], ['esi_mode', 'ESIC (auto, yes or no)'], ['disabled', 'Disability (yes or no)'],
+    ['pan', 'PAN'], ['employment_type', 'Employment (regular, fixed or contract)'], ['skill', 'Skill (unskilled, semi-skilled, skilled, highly skilled)'], ['exit_reason', 'Reason for leaving'],
+    ['address', 'Present address'], ['permanent_address', 'Permanent address'], ['birth_place', 'Place of birth'], ['education', 'Education'], ['nominee', 'Nominee'], ['nominee_relation', 'Nominee relation'],
+    ['family', 'Family members'], ['id_last4', 'Aadhaar last 4 digits'], ['id_mark', 'Identification mark'], ['tax_regime', 'Tax regime (new or old)'], ['tax_deductions', 'Yearly tax deductions (old regime)']],
+  'Opening balances': [['code', 'Employee code'], ['as_of', 'First month here (MM/YYYY)'], ['leave_balance', 'Leave balance on that date'], ['leave_worked', 'Days worked this calendar year'], ['leave_taken', 'Leave taken this calendar year'],
+    ['bonus_days', 'Days worked since April'], ['bonus_wages', 'Bonus wages since April'], ['bonus_paid', 'Bonus already paid since April'], ['tax_income', 'Gross salary since April'], ['tax_paid', 'Income tax cut since April'], ['pt_paid', 'Professional tax since April']],
+};
+const ATT = [['code', 'Employee code'], ['name', 'Name'], ['site_code', 'Site'], ['designation', 'Designation'], ['days', 'Days present'], ['paid_leave', 'Paid holidays / other paid leave'], ['earned_leave', 'Earned leave taken'], ['encash_days', 'Leave days encashed'],
+  ['ot_days', 'OT days'], ['ot_hours', 'OT hours'], ['other_earning', 'Other earning'], ['advance', 'Advance'], ['other_deduction', 'Other deduction']];
+const TEXT_COLS = ['code', 'site', 'phone', 'uan', 'esic_no', 'bank_account', 'dob', 'doj', 'dol', 'pan', 'id_last4', 'as_of'];
+
+function addSheet(wb, name, cols, rows, { totals = false, textKeys = [] } = {}) {
+  const ws = wb.addWorksheet(name.replace(/[\\/*?:[\]]/g, ' ').slice(0, 31));
+  ws.columns = cols.map(([key, header]) => ({ key, header, width: Math.min(34, Math.max(11, header.length + 2, ...rows.slice(0, 200).map(r => String(r[key] ?? '').length + 2))) }));
+  ws.addRows(rows);
+  if (totals && rows.length) {
+    const t = {}; cols.forEach(([k, , sum]) => { if (sum) t[k] = Number(rows.reduce((a, r) => a + (Number(r[k]) || 0), 0).toFixed(2)); });
+    t[cols[0][0]] = 'Total'; ws.addRow(t).font = { bold: true };
+  }
+  const h = ws.getRow(1); h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.alignment = { wrapText: true, vertical: 'middle' };
+  cols.forEach((_, i) => { h.getCell(i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1B3E6F' } }; });
+  textKeys.forEach(k => { ws.getColumn(k).numFmt = '@'; });
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  return ws;
+}
+const buffer = wb => wb.xlsx.writeBuffer().then(Buffer.from);
+
+function setupTemplate() {
+  const wb = new ExcelJS.Workbook();
+  for (const [name, cols] of Object.entries(SETUP)) addSheet(wb, name, cols, [], { textKeys: TEXT_COLS.filter(k => cols.some(c => c[0] === k)) });
+  return buffer(wb);
+}
+async function attendanceTemplate(month, siteId) {
+  const wb = new ExcelJS.Workbook(), rows = await data.attendanceSheet(month, siteId);
+  addSheet(wb, 'Attendance ' + month, ATT, rows, { textKeys: ['code'] });
+  return buffer(wb);
+}
+
+// ---------- Reading uploads ----------
+const norm = s => String(s ?? '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9]/g, '');
+function cellValue(v) {
+  if (v && typeof v === 'object' && !(v instanceof Date)) {
+    if ('result' in v) return cellValue(v.result);
+    if (v.richText) return v.richText.map(t => t.text).join('');
+    if ('text' in v) return cellValue(v.text);
+    if (v.error) return '';
+  }
+  return v;
+}
+async function load(buf) {
+  const wb = new ExcelJS.Workbook();
+  try { await wb.xlsx.load(buf); } catch (e) { throw data.fail('This file could not be read. Save it as .xlsx in Excel and try again.'); }
+  return wb;
+}
+const ALSO = { empcode: 'code', empno: 'code', empid: 'code', employeeno: 'code', employeeid: 'code', code: 'code', ecode: 'code', employeename: 'name', days: 'days', presentdays: 'days', present: 'days', payabledays: 'days', workingdays: 'days', daysworked: 'days', totaldays: 'days', noofdays: 'days', noofdaysworked: 'days', attendance: 'days',
+  otday: 'ot_days', extraduty: 'ot_days', extraduties: 'ot_days', extradays: 'ot_days', doubleduty: 'ot_days', othrs: 'ot_hours', othour: 'ot_hours', overtimehours: 'ot_hours', adv: 'advance', salaryadvance: 'advance', leave: 'earned_leave', paidleave: 'earned_leave', paidholidays: 'paid_leave', holidays: 'paid_leave' };
+function readRows(ws, cols, extra) {
+  // The heading row can be anywhere in the first 15 rows.
+  const want = new Map(cols.map(([k, h]) => [norm(h), k]));
+  let head = null, headRow = 0;
+  for (let r = 1; r <= Math.min(15, ws.rowCount) && !head; r++) {
+    const m = {};
+    ws.getRow(r).eachCell((c, i) => { const v = cellValue(c.value), k = want.get(norm(v)) || (cols === ATT && ALSO[norm(v)]) || (extra && extra(v)); if (k && !(k in m)) m[k] = i; });
+    if ('code' in m || ('site' in m && 'designation' in m)) { head = m; headRow = r; }
+  }
+  if (!head) throw data.fail(`Sheet "${ws.name}": the heading row was not found. Use the template's headings.`);
+  const out = [];
+  for (let r = headRow + 1; r <= ws.rowCount; r++) {
+    const row = { _row: r }; let any = false;
+    for (const [k, i] of Object.entries(head)) { const v = cellValue(ws.getRow(r).getCell(i).value); if (v !== null && v !== undefined && v !== '') { row[k] = v; any = true; } }
+    if (any && String(row.code ?? row.site ?? '').trim() && !/^total$/i.test(String(row.code ?? '').trim())) out.push(row);
+  }
+  return { rows: out, head };
+}
+function reportErrors(errors) {
+  if (!errors.length) return;
+  const e = data.fail(`Nothing was saved. Fix ${errors.length} problem${errors.length === 1 ? '' : 's'} and upload again.`);
+  e.details = errors.slice(0, 100); throw e;
+}
+
+async function importSetup(buf, user) {
+  const wb = await load(buf), counts = {}, errors = [];
+  await data.tx(async c => {
+    const seen = {};
+    const each = async (name, fn) => {
+      const ws = wb.worksheets.find(w => norm(w.name) === norm(name)); if (!ws) return;
+      const { rows } = readRows(ws, SETUP[name]); if (!rows.length) return; counts[name] = rows.length; seen[name] = new Set();
+      for (const r of rows) {
+        await c.query('SAVEPOINT r');
+        try {
+          const key = name === 'Wage rates' ? norm(r.site) + '|' + String(r.designation ?? '').trim().toLowerCase() : String(r.code).trim().toUpperCase();
+          if (seen[name].has(key)) throw data.fail('This row repeats an earlier one');
+          seen[name].add(key); await fn(r);
+        } catch (e) { await c.query('ROLLBACK TO r'); if (!e.userFacing) throw e; errors.push(`${name}, row ${r._row}: ${e.message}`); }
+      }
+    };
+    let sites = new Map();
+    const siteId = code => { const id = sites.get(String(code ?? '').trim().toUpperCase()); if (!id) throw data.fail(`Site code "${code ?? ''}" not found`); return id; };
+    // Blank cells keep what is already stored, so a part-filled sheet is safe.
+    const old = async (sql, args) => { const { rows } = await c.query(sql, args); return rows[0] || {}; };
+    const code = r => String(r.code).trim().toUpperCase();
+    await each('Sites', async r => data.saveSite({ ...await old('SELECT * FROM pr_sites WHERE code = $1', [code(r)]), ...r }, null, c, true));
+    sites = new Map((await c.query('SELECT code, id FROM pr_sites')).rows.map(r => [r.code, r.id]));
+    await each('Wage rates', async r => { const s = siteId(r.site), o = await old('SELECT * FROM pr_rates WHERE site_id = $1 AND lower(designation) = lower($2)', [s, String(r.designation ?? '').trim()]);
+      return data.saveRate({ ...o, ...r, designation: o.designation || r.designation, site_id: s }, null, c, true); });
+    await each('Employees', async r => { const o = await old('SELECT * FROM pr_employees WHERE code = $1', [code(r)]); return data.saveEmployee({ ...o, ...r, site_id: r.site === undefined ? o.site_id : siteId(r.site) }, null, c, true); });
+    await each('Opening balances', async r => { const o = await old('SELECT id FROM pr_employees WHERE code = $1', [code(r)]); if (!o.id) throw data.fail(`Employee code "${r.code}" not found`); return data.saveOpening(r, o.id, c); });
+    if (!Object.keys(counts).length) throw data.fail('Nothing to load. Fill the Sites, Wage rates, Employees or Opening balances sheet.');
+    reportErrors(errors);
+    await data.markStale(c);
+    await data.audit(user, 'Imported ' + Object.entries(counts).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(', '), c);
+  });
+  return counts;
+}
+
+const CODES = { P: 1, HD: 0.5, A: 0, L: 0, AB: 0, LWP: 0 }, PAID = { PH: 1, H: 1, CL: 1, SL: 1 }, EARNED = ['PL', 'EL'];
+async function importAttendance(month, buf, user) {
+  data.checkMonth(month);
+  const wb = await load(buf), n = daysInMonth(month), errors = [], seen = new Set(), ready = [];
+  const { rows: emps } = await data.pool.query('SELECT e.id, e.code, s.day_basis FROM pr_employees e LEFT JOIN pr_sites s ON s.id = e.site_id');
+  const by = new Map(emps.map(e => [e.code, e]));
+  for (const ws of wb.worksheets.filter(w => w.rowCount > 1)) {
+    const { rows, head } = readRows(ws, ATT, v => (/^\d{1,2}$/.test(String(v).trim()) && +v >= 1 && +v <= 31 ? 'd' + Number(v) : null));
+    const dayCols = Object.keys(head).filter(k => /^d\d/.test(k));
+    if (!('days' in head) && !dayCols.length) throw data.fail(`Sheet "${ws.name}" needs a "Days present" column or day columns 1 to ${n}.`);
+    for (const r of rows) {
+      const where = `${ws.name}, row ${r._row}`, code = String(r.code).trim().toUpperCase(), e = by.get(code);
+      if (!e) { errors.push(`${where}: employee code ${code} not found`); continue; }
+      if (seen.has(code)) { errors.push(`${where}: ${code} appears twice`); continue; }
+      seen.add(code);
+      if (!('days' in head)) {
+        let days = 0, leave = Number(r.paid_leave) || 0, earned = Number(r.earned_leave) || 0; const marks = {};
+        for (const k of dayCols) {
+          const v = String(r[k] ?? '').trim().toUpperCase(); if (!v) continue;
+          if (Number(k.slice(1)) > n) { errors.push(`${where}: day ${k.slice(1)} is not in this month`); continue; }
+          marks[k.slice(1)] = v.slice(0, 4);
+          if (v in CODES) days += CODES[v]; else if (v in PAID) leave += PAID[v]; else if (EARNED.includes(v)) earned++;
+          else if (['WO', 'W', 'OFF'].includes(v)) leave += e.day_basis === 'calendar' ? 1 : 0; // on a 26-day basis weekly offs are already in the rate
+          else if (v === '1' || v === '0.5' || v === '0') days += Number(v);
+          else errors.push(`${where}: "${v}" on day ${k.slice(1)} is not a known mark`);
+        }
+        r.days = days; r.paid_leave = leave; r.earned_leave = earned; r.marks = marks;
+      } else if (['days', 'paid_leave', 'earned_leave', 'encash_days', 'ot_days', 'ot_hours', 'other_earning', 'advance', 'other_deduction'].every(k => r[k] === undefined)) continue; // left blank
+      ready.push({ ...r, employee_id: e.id });
+    }
+  }
+  reportErrors(errors);
+  if (!ready.length) throw data.fail('No attendance was found in this file.');
+  await data.saveAttendance(month, ready, user, `${ready.length} employees imported from Excel`);
+  return { employees: ready.length };
+}
+
+// ---------- Monthly files ----------
+const ecrName = s => String(s).toUpperCase().replace(/[^A-Z .]/g, ' ').replace(/\s+/g, ' ').trim();
+function ecr(slips) {
+  return slips.filter(s => s.pf.on && s.emp.uan).map(s => [s.emp.uan, ecrName(s.emp.name), s.gross, s.pf.wages, s.pf.epsWages, s.pf.edliWages, s.pf.ee, s.pf.eps, s.pf.erEpf, s.ncp, 0].join('#~#')).join('\r\n') + '\r\n';
+}
+const who = [['code', 'Code'], ['name', 'Name'], ['site', 'Site'], ['designation', 'Designation']];
+const flat = s => ({ code: s.emp.code, name: s.emp.name, site: s.site.name, designation: s.designation });
+
+function billing(slips) {
+  const sites = new Map();
+  for (const s of slips) {
+    const b = sites.get(s.site.id) || { site: s.site.name, client: s.site.client, basis: s.site.bill_mode === 'cost' ? 'Wages + statutory cost' : 'Bill rate', employees: 0, days: 0, amount: 0, cost: 0, sp: Number(s.site.service_pct), gp: Number(s.site.gst_pct) };
+    b.employees++; b.days += s.paidDays; b.amount += s.bill; b.cost += s.employerCost; sites.set(s.site.id, b);
+  }
+  return [...sites.values()].map(b => {
+    const r = x => Number(x.toFixed(2)); b.amount = r(b.amount); b.cost = r(b.cost);
+    b.service = r(b.amount * b.sp / 100); b.taxable = r(b.amount + b.service); b.gst = r(b.taxable * b.gp / 100); b.total = r(b.taxable + b.gst); b.margin = r(b.taxable - b.cost); return b;
+  });
+}
+
+const EXPORTS = {
+  register(wb, slips) {
+    const cols = [...who, ['days', 'Paid days', 1], ...COMPONENTS.map(k => [k, LABELS[k], 1]), ['otDays', 'OT days', 1], ['otHours', 'OT hours', 1], ['ot', 'OT amount', 1], ['otherEarn', 'Other earning', 1], ['bonus', 'Bonus', 1], ['encash', 'Leave encashment', 1], ['gross', 'Gross', 1],
+      ['wages', 'Wages for PF / ESIC', 1], ['pf', 'PF', 1], ['esi', 'ESIC', 1], ['pt', 'PT', 1], ['lwf', 'LWF', 1], ['tds', 'Income tax', 1], ['loan', 'Loan', 1], ['advance', 'Advance', 1], ['otherDed', 'Other deduction', 1], ['deductions', 'Total deductions', 1], ['net', 'Net pay', 1], ['sign', 'Signature']];
+    addSheet(wb, 'Wage register', cols, slips.map(s => ({ ...flat(s), ...s.earn, days: s.paidDays, otDays: s.otDays, otHours: s.otHours, ot: s.ot, otherEarn: s.otherEarn, bonus: s.bonus, encash: s.encash, tds: s.tds, loan: s.loan, gross: s.gross, wages: s.wages, pf: s.pf.ee, esi: s.esi.ee, pt: s.pt, lwf: s.lwf.ee, advance: s.advance, otherDed: s.otherDed, deductions: s.deductions, net: s.net })), { totals: true, textKeys: ['code'] });
+  },
+  esic(wb, slips) {
+    addSheet(wb, 'ESIC', [['ip', 'IP Number'], ['name', 'IP Name'], ['days', 'No of Days for which wages paid/payable during the month'], ['wages', 'Total Monthly Wages'], ['reason', 'Reason Code for Zero workings days'], ['last', 'Last Working Day']],
+      slips.filter(s => s.esi.on && s.emp.esic_no).map(s => ({ ip: s.emp.esic_no, name: s.emp.name, days: Math.ceil(s.paidDays), wages: s.esi.wages, reason: s.paidDays ? 0 : '', last: '' })), { textKeys: ['ip'] });
+    addSheet(wb, 'Working', [...who, ['wages', 'ESIC wages', 1], ['ee', 'Employee share', 1], ['er', 'Employer share', 1]], slips.filter(s => s.esi.on).map(s => ({ ...flat(s), wages: s.esi.wages, ee: s.esi.ee, er: s.esi.er })), { totals: true });
+  },
+  pf(wb, slips) {
+    addSheet(wb, 'PF working', [['uan', 'UAN'], ...who, ['gross', 'Gross', 1], ['w', 'EPF wages', 1], ['ew', 'EPS wages', 1], ['dw', 'EDLI wages', 1], ['ee', 'Employee 12%', 1], ['eps', 'Employer pension', 1], ['er', 'Employer PF', 1], ['ncp', 'NCP days', 1]],
+      slips.filter(s => s.pf.on).map(s => ({ uan: s.emp.uan || 'MISSING', ...flat(s), gross: s.gross, w: s.pf.wages, ew: s.pf.epsWages, dw: s.pf.edliWages, ee: s.pf.ee, eps: s.pf.eps, er: s.pf.erEpf, ncp: s.ncp })), { totals: true, textKeys: ['uan'] });
+  },
+  ptlwf(wb, slips) {
+    const byRate = new Map();
+    slips.forEach(s => { const k = `${s.site.state}|${s.pt}`; const r = byRate.get(k) || { state: s.site.state, rate: s.pt, n: 0, amt: 0 }; r.n++; r.amt += s.pt; byRate.set(k, r); });
+    addSheet(wb, 'PT summary', [['state', 'State'], ['rate', 'PT per person'], ['n', 'Employees', 1], ['amt', 'Amount', 1]], [...byRate.values()], { totals: true });
+    addSheet(wb, 'LWF', [...who, ['state', 'State'], ['ee', 'Employee', 1], ['er', 'Employer', 1]], slips.filter(s => s.lwf.ee || s.lwf.er).map(s => ({ ...flat(s), state: s.site.state, ee: s.lwf.ee, er: s.lwf.er })), { totals: true });
+  },
+  bank(wb, slips, month) {
+    const pay = slips.filter(s => s.net > 0), ok = s => s.emp.bank_account && s.emp.ifsc;
+    addSheet(wb, 'Bank payment', [['name', 'Beneficiary name'], ['ac', 'Account number'], ['ifsc', 'IFSC'], ['amt', 'Amount'], ['note', 'Narration']], pay.filter(ok).map(s => ({ name: s.emp.name, ac: s.emp.bank_account, ifsc: s.emp.ifsc, amt: s.net, note: `SALARY ${month} ${s.emp.code}` })), { textKeys: ['ac'] });
+    addSheet(wb, 'Pay separately', [...who, ['net', 'Net pay', 1]], pay.filter(s => !ok(s)).map(s => ({ ...flat(s), net: s.net })), { totals: true });
+  },
+  billing(wb, slips) {
+    addSheet(wb, 'Client billing', [['client', 'Client'], ['site', 'Site'], ['basis', 'Billed on'], ['employees', 'Employees', 1], ['days', 'Paid days', 1], ['amount', 'Amount', 1], ['sp', 'Service %'], ['service', 'Service charge', 1], ['taxable', 'Taxable value', 1], ['gp', 'GST %'], ['gst', 'GST', 1], ['total', 'Bill total', 1], ['cost', 'Our salary cost', 1], ['margin', 'Margin before other costs', 1]], billing(slips), { totals: true });
+    addSheet(wb, 'Detail', [...who, ['days', 'Paid days', 1], ['ot', 'OT hours', 1], ['rate', 'Bill rate'], ['type', 'Rate type'], ['bill', 'Amount', 1]], slips.map(s => ({ ...flat(s), days: s.paidDays, ot: s.otHours, rate: s.billRate && s.billRate.rate, type: s.billRate && s.billRate.type, bill: s.bill })), { totals: true });
+  },
+};
+function exportFile(kind, slips, month) { const wb = new ExcelJS.Workbook(); EXPORTS[kind](wb, slips, month); return buffer(wb); }
+
+function totals(slips, settings) {
+  const t = { employees: slips.length, gross: 0, net: 0, pfEe: 0, eps: 0, erEpf: 0, edli: 0, pfAdmin: 0, esiEe: 0, esiEr: 0, pt: 0, lwfEe: 0, lwfEr: 0, tds: 0, bank: 0 };
+  slips.forEach(s => { t.gross += s.gross; t.tds += s.tds || 0; t.net += s.net; t.pfEe += s.pf.ee; t.eps += s.pf.eps; t.erEpf += s.pf.erEpf; t.edli += s.pf.edli; t.pfAdmin += s.pf.admin; t.esiEe += s.esi.ee; t.esiEr += s.esi.er; t.pt += s.pt; t.lwfEe += s.lwf.ee; t.lwfEr += s.lwf.er; if (s.net > 0 && s.emp.bank_account && s.emp.ifsc) t.bank += s.net; });
+  t.edli = rupee(t.edli); t.pfAdmin = t.pfEe ? Math.max(rupee(t.pfAdmin), settings.pf.adminMin) : 0;
+  t.pfTotal = t.pfEe + t.eps + t.erEpf + t.edli + t.pfAdmin; t.esiTotal = t.esiEe + t.esiEr; t.lwfTotal = t.lwfEe + t.lwfEr;
+  return t;
+}
+module.exports = { ExcelJS, addSheet, buffer, setupTemplate, attendanceTemplate, importSetup, importAttendance, ecr, exportFile, EXPORTS, billing, totals };

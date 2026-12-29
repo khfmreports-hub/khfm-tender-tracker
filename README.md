@@ -11,6 +11,7 @@ with one sign-in page for everyone.
 | `/tracker/` | KHFM Tracker (Housekeeping & Pest Control) |
 | `/tenders/` | KHFM Tender Tracker |
 | `/biddesk/` | KHFM BidDesk: AI tender analysis |
+| `/payroll/` | KHFM Payroll |
 
 All data is kept in your existing Postgres database
 (`khfm-tender-tracker-db-prod`): tenders and price bids (already there),
@@ -25,7 +26,8 @@ picks, per person and per app:
 - **Tracker:** No access, Full access, Housekeeping, or Pest Control
 - **Tenders:** No access, Admin (can delete), or Entry (add/edit)
 - **BidDesk:** No access or Full access
-- **Admin** tick box: full access to everything, plus managing logins
+- **Payroll:** No access, Payroll admin (rules, lock/unlock), Run payroll, or Site login (attendance and new joiners for its own sites only; pick the sites under Payroll → Site logins)
+- **Admin** tick box: full access to everything except Payroll (given by name), plus managing logins
 
 ## Deploy on Render
 
@@ -80,6 +82,37 @@ BidDesk reads tenders with Claude, using KHFM's own API key. In Render →
 
 Set a monthly spending limit on the key's account too. Tenders, documents and
 settings are kept in the same database, in tables starting with `biddesk_`.
+## Payroll, month by month
+1. **Once:** Staff → Load everyone from Excel → Download workbook, fill Sites, Wage rates and Employees, upload.
+2. Salary → Upload attendance Excel (or type it). Salaries are worked out by themselves.
+3. Look at the total and the "things to check", then press "Salary is correct".
+4. Download the SBI file (Notepad), payslips, wage register, PF and ESIC files.
+
+**SBI file:** `account#branch code or IFSC#date#debit#credit#reference#description#NEFT`,
+one debit line then one line per person. SBI accounts and other banks are separate files.
+It must match the file structure set in YONO Business; try a small test file first.
+The app only makes the file. Uploading and approving happen in YONO Business.
+
+**Daily attendance:** Attendance → Mark a day. Site logins can correct the last 7 days.
+Unmarked days are not paid; the Salary page lists them.
+**Loans** (under More) are cut monthly, with all deductions kept within half the pay.
+**Payslip cards** (under More): workers scan a QR code and enter their date of birth.
+**Reminders** (under More) is a reminder only. Ticking it records a date, it pays nothing.
+
+**New joiners:** a site login fills the form on a phone with photos and a signature;
+the office checks and approves under Staff → New joiners. That creates the employee.
+
+**Bonus, leave, gratuity, tax:** load figures from before this app through the
+Opening balances sheet of the setup workbook, or yearly totals will be short.
+Recording a payment keeps a record only; it does not move money.
+
+**Forms:** Form I, IV and IX registers per site; payslips and the wage register use the Form XIX and Form XVII layouts KHFM already gives clients. Form 130 and
+138 downloads are working papers, not the official forms.
+
+Rates and ceilings are under **Rules**; locked months keep the rules they used.
+Payroll starts from October 2026 (first full month of the Rs 25,000 PF ceiling).
+Keep this repository **private** and never upload salary files to it.
+Tests: `node --test test/*.test.js`
 
 ## Backups
 Report and Tracker each still have **Access & backup → Download backup**

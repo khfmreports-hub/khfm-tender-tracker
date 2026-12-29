@@ -5,6 +5,7 @@
 //   /tracker   KHFM Tracker (Housekeeping & Pest Control)
 //   /tenders   KHFM Tender Tracker
 //   /biddesk   KHFM BidDesk (AI tender analysis)
+//   /payroll   KHFM Payroll
 // All data is kept in the one Postgres database (DATABASE_URL).
 const express = require('express');
 const session = require('express-session');
@@ -18,6 +19,7 @@ const { createReportApp } = require('./apps/report');
 const { createTrackerApp } = require('./apps/tracker');
 const { createTendersApp } = require('./apps/tenders');
 const { createBidDeskApp } = require('./apps/biddesk');
+const { createPayrollApp } = require('./apps/payroll');
 
 const app = express();
 const PORT = process.env.PORT || 10000;
@@ -43,6 +45,7 @@ const report = createReportApp();
 const tracker = createTrackerApp();
 const tenders = createTendersApp();
 const biddesk = createBidDeskApp();
+const payroll = createPayrollApp();
 
 // ---------- Sign in / out ----------
 const failedLogins = new Map(); // ip -> { count, until }
@@ -88,7 +91,7 @@ app.post('/api/hub/login', express.json(), async (req, res) => {
       req.session.loginAt = Date.now();
       await store.markLogin(row.id);
       const want = req.body.next;
-      const next = typeof want === 'string' && /^\/((report|tracker|tenders|biddesk)(\/[\w\-.]*)*)?\/?$/.test(want) ? want : '/';
+      const next = typeof want === 'string' && /^\/((report|tracker|tenders|biddesk|payroll)(\/[\w\-.]*)*)?\/?$/.test(want) ? want : '/';
       res.json({ ok: true, next });
     });
   } catch (e) {
@@ -129,7 +132,7 @@ app.get('/api/hub/me', requireUserApi, (req, res) => {
   const u = req.user;
   res.json({
     user: { id: u.id, username: u.username, name: u.name, isAdmin: u.isAdmin },
-    roles: { report: store.roleFor(u, 'report'), tracker: store.roleFor(u, 'tracker'), tenders: store.roleFor(u, 'tenders'), biddesk: store.roleFor(u, 'biddesk') },
+    roles: { report: store.roleFor(u, 'report'), tracker: store.roleFor(u, 'tracker'), tenders: store.roleFor(u, 'tenders'), biddesk: store.roleFor(u, 'biddesk'), payroll: store.roleFor(u, 'payroll') },
   });
 });
 
@@ -157,6 +160,7 @@ app.put('/api/hub/users/:id', async (req, res) => {
   try {
     const u = await store.updateUser(Number(req.params.id), req.body || {});
     if (!u) return res.status(404).json({ error: 'User not found.' });
+    await payroll.audit(req.user.username, `Access saved for ${u.username}: payroll ${u.roles.payroll || 'none'}`);
     res.json(u);
   } catch (e) { sendError(res, e); }
 });
@@ -202,6 +206,7 @@ app.use('/tracker', tracker.router);
 app.use('/tenders', tenders.router);
 app.use('/biddesk', biddesk.router);
 app.use('/_blob', biddesk.files); // BidDesk's stored documents
+app.use('/payroll', payroll.router);
 
 // Old Tender Tracker links (/add, /dashboard, /manage) still land somewhere sensible.
 app.get(['/add', '/dashboard'], (req, res) => res.redirect('/tenders' + req.path));
@@ -241,6 +246,7 @@ async function autoImport() {
     await report.init();
     await tracker.init();
     await biddesk.init();
+    await payroll.init();
     app.listen(PORT, () => console.log(`KHFM running on port ${PORT}`));
     autoImport();
   } catch (e) {

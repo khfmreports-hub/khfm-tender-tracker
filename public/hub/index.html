@@ -93,7 +93,7 @@
     <div class="head">
       <div>
         <h2>Users &amp; access</h2>
-        <p class="sub" style="font-size:14px">Admin only. Choose which apps each person can open, and what they can do there. Changes save straight away.</p>
+        <p class="sub" style="font-size:14px">Admin only. Choose which apps each person can open, and what they can do there. Changes save straight away. Payroll shows salaries and bank details, so it is given separately, even to admins.</p>
       </div>
       <button class="btn" type="button" id="add-toggle">+ Add user</button>
     </div>
@@ -106,14 +106,15 @@
       <label>Tracker<select name="tracker"></select></label>
       <label>Tenders<select name="tenders"></select></label>
       <label>BidDesk<select name="biddesk"></select></label>
-      <label class="check"><input type="checkbox" class="chk" name="isAdmin"> Admin (everything)</label>
+      <label>Payroll<select name="payroll"></select></label>
+      <label class="check"><input type="checkbox" class="chk" name="isAdmin"> Admin (everything except Payroll)</label>
       <div class="row" style="justify-content:flex-start"><button class="btn" type="submit">Create user</button><button class="btn secondary" type="button" id="add-cancel">Cancel</button></div>
       <p class="msg" id="add-msg" style="grid-column:1/-1"></p>
     </form>
 
     <div class="scroll">
       <table>
-        <thead><tr><th>Name</th><th>Admin</th><th>Report</th><th>Tracker</th><th>Tenders</th><th>BidDesk</th><th>Last sign-in</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Admin</th><th>Report</th><th>Tracker</th><th>Tenders</th><th>BidDesk</th><th>Payroll</th><th>Last sign-in</th><th></th></tr></thead>
         <tbody id="users"></tbody>
       </table>
     </div>
@@ -163,12 +164,14 @@ const APPS = [
   {key:'tracker', name:'Tracker', url:'/tracker/', desc:'Housekeeping & Pest Control', icon:'<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>'},
   {key:'tenders', name:'Tender Tracker', url:'/tenders/', desc:'Tenders, EMD and price bids', icon:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>'},
   {key:'biddesk', name:'BidDesk', url:'/biddesk/', desc:'Check tenders, eligibility, risks and price with AI', icon:'<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/>'},
+  {key:'payroll', name:'Payroll', url:'/payroll/', desc:'Attendance, salaries and new joiners', icon:'<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>'},
 ];
 const ROLES = {
   report: [['', 'No access'], ['admin', 'Full access'], ['payroll', 'Payroll'], ['procurement', 'Procurement']],
   tracker: [['', 'No access'], ['admin', 'Full access'], ['housekeeping', 'Housekeeping'], ['pest_control', 'Pest Control']],
   tenders: [['', 'No access'], ['admin', 'Admin (can delete)'], ['entry', 'Entry (add/edit)']],
   biddesk: [['', 'No access'], ['admin', 'Full access']],
+  payroll: [['', 'No access'], ['admin', 'Payroll admin'], ['payroll', 'Run payroll'], ['attendance', 'Site login']],
 };
 function roleLabel(app, role){ const r = ROLES[app].find(x => x[0] === (role||'')); return r ? r[1] : role; }
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -203,7 +206,7 @@ async function init(){
   if(u.isAdmin){
     document.getElementById('users-panel').hidden = false;
     document.getElementById('import-panel').hidden = false;
-    ['report','tracker','tenders','biddesk'].forEach(app => { document.querySelector(`#add-form select[name=${app}]`).innerHTML = options(app, ''); });
+    ['report','tracker','tenders','biddesk','payroll'].forEach(app => { document.querySelector(`#add-form select[name=${app}]`).innerHTML = options(app, ''); });
     await loadUsers();
     await loadImportStatus();
   }
@@ -216,7 +219,7 @@ async function loadUsers(){
     <tr data-id="${u.id}">
       <td><strong>${esc(u.name || u.username)}</strong><div class="uname">${esc(u.username)}${u.id === me.user.id ? ' (you)' : ''}</div></td>
       <td><input type="checkbox" class="chk" data-f="isAdmin" aria-label="Admin" ${u.isAdmin ? 'checked' : ''}></td>
-      ${['report','tracker','tenders','biddesk'].map(app => `<td><select data-f="${app}" aria-label="${app} access" ${u.isAdmin ? 'disabled' : ''}>${u.isAdmin ? '<option>Full access</option>' : options(app, u.roles[app])}</select></td>`).join('')}
+      ${['report','tracker','tenders','biddesk','payroll'].map(app => `<td><select data-f="${app}" aria-label="${app} access" ${u.isAdmin && app !== 'payroll' ? 'disabled' : ''}>${u.isAdmin && app !== 'payroll' ? '<option>Full access</option>' : options(app, u.roles[app])}</select></td>`).join('')}
       <td>${esc(when(u.lastLoginAt))}</td>
       <td style="white-space:nowrap"><button class="link" data-act="pw" type="button">Reset password</button>${u.id === me.user.id ? '' : '<button class="link danger" data-act="del" type="button">Delete</button>'}<span class="saved" hidden>Saved</span></td>
     </tr>`).join('');
@@ -230,14 +233,14 @@ document.getElementById('users').addEventListener('change', async e => {
   const msg = document.getElementById('users-msg');
   const isAdmin = tr.querySelector('[data-f=isAdmin]').checked;
   const roles = {};
-  ['report','tracker','tenders','biddesk'].forEach(app => { const s = tr.querySelector(`[data-f=${app}]`); roles[app] = (u.isAdmin && !isAdmin) ? '' : s.value; });
+  ['report','tracker','tenders','biddesk','payroll'].forEach(app => { const s = tr.querySelector(`[data-f=${app}]`); roles[app] = (u.isAdmin && !isAdmin && app !== 'payroll') ? '' : s.value; });
   try{
     await api('/api/hub/users/' + u.id, {method:'PUT', body:{name:u.name, isAdmin, roles}});
     setMsg(msg, '');
     await loadUsers();
     const saved = document.querySelector(`#users tr[data-id="${u.id}"] .saved`);
     if(saved){ saved.hidden = false; setTimeout(() => { saved.hidden = true; }, 1500); }
-    if(u.id === me.user.id && !isAdmin) window.location.reload();
+    if(u.id === me.user.id && (!isAdmin || roles.payroll !== (u.roles.payroll || ''))) window.location.reload();
   }catch(err){ setMsg(msg, err.message, false); await loadUsers(); }
 });
 
@@ -269,7 +272,7 @@ addForm.addEventListener('submit', async e => {
   try{
     await api('/api/hub/users', {method:'POST', body:{
       name: f.name.value.trim(), username: f.username.value.trim(), password: f.password.value, isAdmin: f.isAdmin.checked,
-      roles: {report: f.report.value, tracker: f.tracker.value, tenders: f.tenders.value, biddesk: f.biddesk.value},
+      roles: {report: f.report.value, tracker: f.tracker.value, tenders: f.tenders.value, biddesk: f.biddesk.value, payroll: f.payroll.value},
     }});
     const who = f.name.value.trim() || f.username.value.trim();
     addForm.reset();
