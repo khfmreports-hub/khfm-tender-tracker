@@ -1,10 +1,11 @@
 // Yearly work: bonus, leave, gratuity and income tax, plus the statutory
 // registers (Forms I, IV and IX) and appointment / settlement papers.
 const data = require('./data');
-const { ExcelJS, addSheet, buffer } = require('./excel');
+const { SETUP, ExcelJS, addSheet, buffer } = require('./excel');
 const { COMPONENTS, daysInMonth, monthEnd } = require('./calc');
 const { yearlyBonus, leaveLedger, gratuity, taxYear, annualTax } = require('./benefits');
 const { esc, inr, words } = require('./payslip');
+const { papersPage, gaps, age, PAPERS } = require('./papers');
 const { pool, fail } = data;
 const n = v => Number(v) || 0;
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); // India
@@ -17,7 +18,7 @@ async function people(site) {
     FROM pr_employees e LEFT JOIN pr_sites s ON s.id = e.site_id LEFT JOIN pr_rates r ON r.site_id = e.site_id AND lower(r.designation) = lower(e.designation)
     WHERE ($1::int IS NULL OR e.site_id = $1) ORDER BY s.name, e.name, e.code`, [site || null])).rows;
 }
-const base = e => ({ id: e.id, code: e.code, name: e.name, site: e.site_name, designation: e.designation, father: e.father_name, bank_account: e.bank_account, ifsc: e.ifsc });
+const base = e => ({ id: e.id, code: e.code, name: e.name, site: e.site_name, designation: e.designation, father: e.father_name, bank_account: e.bank_account, ifsc: e.ifsc, hold: e.hold });
 const paidMap = async (kind, year) => {
   const { rows } = await pool.query('SELECT employee_id, sum(amount)::float AS amount, max(paid_on) AS paid_on FROM pr_payments WHERE kind = $1 AND ($2::int IS NULL OR year = $2) GROUP BY 1', [kind, year]);
   return new Map(rows.map(r => [r.employee_id, r]));
@@ -37,6 +38,7 @@ async function bonus(year, site) {
     if (e.exit_reason === 'dismissed') { r.eligible = false; r.due = 0; r.note = 'Dismissed: decide by hand'; }
     else if (!o && !(e.doj && e.doj >= data.FIRST_MONTH) && year === 2026) r.note = 'No opening figures: months before this app are not counted';
     else if (s.nomin) r.note = `No minimum wage set: ${inr(B.base)} used`;
+    if (e.hold) r.note = 'On hold: ' + e.hold;
     return { ...base(e), wages, days, monthly, paid: n(p && p.amount), paid_on: p && p.paid_on, ...r };
   }).filter(r => r.wages || r.days || r.paid);
 }
@@ -67,8 +69,8 @@ async function pay({ kind, year, ids, paid_on, site, note }, user) {
   return data.tx(async c => {
     await c.query("SELECT pg_advisory_xact_lock(hashtext('payroll-payments'))");
     const all = kind === 'bonus' ? await bonus(checkYear(year), site) : await gratuities(site);
-    const pick = all.filter(r => r.due > 0 && (!ids || ids.map(Number).includes(r.id)));
-    if (!pick.length) throw fail('Nothing is due for this selection.');
+    const chosen = all.filter(r => r.due > 0 && (!ids || ids.map(Number).includes(r.id))), pick = chosen.filter(r => !r.hold);
+    if (!pick.length) throw fail(chosen.length ? 'This person is on hold. Release them first.' : 'Nothing is due for this selection.');
     await c.query(`INSERT INTO pr_payments (kind, year, employee_id, amount, paid_on, note, created_by) SELECT $1, $2, id, due, $3, $4, $5 FROM jsonb_to_recordset($6::jsonb) AS x(id int, due numeric)`,
       [kind, kind === 'bonus' ? year : Number(on.slice(0, 4)), on, String(note || '').slice(0, 100) || null, user, JSON.stringify(pick)]);
     await data.markStale(c);
@@ -103,9 +105,9 @@ async function yearFile(kind, year, { site, quarter } = {}) {
   if (kind === 'bonus') {
     const rows = await bonus(year, site);
     addSheet(wb, `Bonus ${year}-${String(year + 1).slice(2)}`, [['code', 'Code'], ['name', 'Name'], ['father', 'Father / spouse'], ['site', 'Site'], ['designation', 'Designation'], ['days', 'Days worked', 1], ['wages', 'Bonus wages', 1], ['bonus', 'Bonus for the year', 1], ['monthly', 'Paid with salary', 1], ['paid', 'Paid separately', 1], ['due', 'Still to pay', 1], ['paid_on', 'Date paid'], ['note', 'Note'], ['sign', 'Signature']], rows, { totals: true });
-    const due = rows.filter(r => r.due > 0), ok = r => r.bank_account && r.ifsc;
+    const due = rows.filter(r => r.due > 0), ok = r => r.bank_account && r.ifsc && !r.hold;
     addSheet(wb, 'Bank payment', [['name', 'Beneficiary name'], ['bank_account', 'Account number'], ['ifsc', 'IFSC'], ['due', 'Amount'], ['nar', 'Narration']], due.filter(ok).map(r => ({ ...r, nar: `BONUS ${year} ${r.code}` })), { textKeys: ['bank_account'] });
-    addSheet(wb, 'Pay separately', [...WHO, ['due', 'Amount', 1]], due.filter(r => !ok(r)), { totals: true });
+    addSheet(wb, 'Pay separately', [...WHO, ['due', 'Amount', 1], ['why', 'Why']], due.filter(r => !ok(r)).map(r => ({ ...r, why: r.hold ? 'On hold: ' + r.hold : 'No bank details' })), { totals: true });
   } else if (kind === 'leave') addSheet(wb, `Leave ${year}`, [...WHO, ['opening', 'Opening balance', 1], ['worked', 'Days worked', 1], ['earned', 'Leave earned', 1], ['taken', 'Leave taken', 1], ['encashed', 'Encashed', 1], ['balance', 'Balance', 1], ['excess', 'Above carry-forward limit', 1], ['value', 'Value of balance', 1], ['note', 'Note']], await leave(year, site), { totals: true });
   else if (kind === 'gratuity') addSheet(wb, 'Gratuity', [...WHO, ['doj', 'Joined'], ['dol', 'Left'], ['reason', 'Reason'], ['service', 'Service'], ['wages', 'Last wages', 1], ['amount', 'Gratuity to date', 1], ['ok', 'Eligible now'], ['due', 'Due now', 1], ['paid', 'Paid', 1], ['paid_on', 'Date paid'], ['note', 'Note']], (await gratuities(site)).map(r => ({ ...r, doj: dmy(r.doj), dol: dmy(r.dol), ok: r.eligible ? 'Yes' : 'No' })), { totals: true });
   else if (kind === 'tds') {
@@ -187,4 +189,28 @@ async function settlement(id) {
   const total = rows.reduce((a, r) => a + r[1], 0);
   return page('Settlement ' + e.name, `<h1>${esc(co.name)}</h1><div>${esc(co.address)}</div><h2>Full and final settlement</h2><p><b>${esc(e.name)}</b> (${esc(e.code)}), ${esc(e.designation)}, ${esc(e.site_name)}<br>Joined ${dmy(e.doj) || '–'} · Left ${dmy(e.dol)} · Reason: ${esc(e.exit_reason || 'not entered')}</p><table><tr><th>Item</th><th class="n">Amount ₹</th><th>Note</th></tr>${rows.map(r => `<tr><td>${esc(r[0])}</td><td class="n">${inr(r[1])}</td><td>${esc(r[2] || '')}</td></tr>`).join('')}<tr><th>Total</th><th class="n">${inr(total)}</th><td></td></tr></table><p>Rupees ${words(total)} only.</p><p>Recover any advance, uniform or equipment by entering it in the last month's attendance before calculating.</p><div class="sig"><div>For ${esc(co.name)}</div><div>Received in full<br>${esc(e.name)}</div></div>`);
 }
-module.exports = { bonus, leave, gratuities, tds, pay, undoPay, yearFile, formI, monthForm, letter, settlement };
+async function papers(kind, site, employee) {
+  if (!PAPERS.includes(kind)) throw fail('Not found.');
+  if (!site && !employee) throw fail('Choose a site.');
+  const list = employee ? [await one(employee)] : (await people(site)).filter(e => !e.dol).slice(0, 1000); if (!list.length) throw fail('No one is working at this site.');
+  const { rows } = await pool.query('SELECT id, kind, employee_id FROM pr_files WHERE employee_id = ANY($1)', [list.map(e => e.id)]), files = new Map();
+  rows.forEach(f => files.set(f.employee_id, [...(files.get(f.employee_id) || []), f]));
+  return papersPage(kind, list.map(e => ({ ...e, files: files.get(e.id) })), (await data.getSettings()).company, today());
+}
+// Everyone working now with a missing detail (fill the yellow cells and upload
+// the same file again), plus ages and details shared by two people.
+async function staffCheck(site) {
+  const s = await data.getSettings(), all = (await people(site)).filter(e => !e.dol), wb = new ExcelJS.Workbook(), now = today();
+  const covered = e => e.esi_mode === 'yes' || (e.esi_mode === 'auto' && fullWages(e) > 0 && fullWages(e) <= (e.disabled ? s.esi.ceilingDisabled : s.esi.ceiling));
+  const keys = ['code', 'name', 'site', 'designation', 'father_name', 'gender', 'dob', 'doj', 'phone', 'uan', 'esic_no', 'bank_account', 'ifsc'], cols = keys.map(k => SETUP.Employees.find(c => c[0] === k));
+  const list = all.map(e => ({ e, miss: gaps(e, covered(e)) })).filter(x => x.miss.length);
+  const ws = addSheet(wb, 'Employees', cols, list.map(({ e }) => ({ ...e, site: e.site_code, dob: dmy(e.dob), doj: dmy(e.doj) })), { textKeys: keys });
+  list.forEach(({ miss }, i) => miss.forEach(k => { ws.getRow(i + 2).getCell(keys.indexOf(k) + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF200' } }; }));
+  const soon = new Date(now + 'T00:00:00Z'); soon.setUTCMonth(soon.getUTCMonth() + 6); const then = soon.toISOString().slice(0, 10), W = [['code', 'Code'], ['name', 'Name'], ['site_name', 'Site'], ['dob', 'Date of birth'], ['age', 'Age'], ['note', 'What to check']];
+  addSheet(wb, 'Age', W, all.filter(e => e.dob).map(e => ({ ...e, dob: dmy(e.dob), age: age(e.dob, now), note: age(e.dob, now) < 18 ? 'Under 18' : e.doj && age(e.dob, e.doj) < 18 ? 'Was under 18 on joining' : age(e.dob, now) >= 58 ? '58 or older: PF pension stops at 58' : age(e.dob, then) >= 58 ? 'Turns 58 within 6 months' : '' })).filter(e => e.note));
+  const same = []; for (const [k, l] of [['uan', 'UAN'], ['esic_no', 'ESIC number'], ['bank_account', 'Bank account'], ['pan', 'PAN'], ['phone', 'Phone']]) { const m = new Map(); all.forEach(e => { if (e[k]) m.set(e[k], [...(m.get(e[k]) || []), e]); }); m.forEach((g, v) => { if (g.length > 1) g.forEach(e => same.push({ what: l, value: v, code: e.code, name: e.name, site: e.site_name })); }); }
+  addSheet(wb, 'Same details', [['what', 'Same'], ['value', 'Number'], ['code', 'Code'], ['name', 'Name'], ['site', 'Site']], same, { textKeys: ['value'] });
+  addSheet(wb, 'How to use', [['t', 'How to use this file']], ['Fill only the yellow cells on the Employees sheet.', 'Upload it at Staff > Load everyone from Excel > Upload workbook.', 'Blank cells keep what is already saved. No one is deleted.', 'The Age and Same details sheets are only for checking.'].map(t => ({ t }))).getColumn(1).width = 80;
+  return buffer(wb);
+}
+module.exports = { papers, staffCheck, bonus, leave, gratuities, tds, pay, undoPay, yearFile, formI, monthForm, letter, settlement };

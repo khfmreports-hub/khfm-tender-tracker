@@ -13,7 +13,7 @@ const annual = require('../payroll/annual');
 const onboard = require('../payroll/onboard');
 const extras = require('../payroll/extras');
 const register = require('../payroll/register');
-const sbi = require('../payroll/sbi');
+const pay = require('../payroll/pay');
 const { pool } = data;
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } }).single('file');
@@ -116,7 +116,7 @@ function createPayrollApp() {
   router.get('/api/year/:kind(bonus|leave|gratuity|tds)/:year', h(async req => {
     const rows = await list[req.params.kind](req), sum = {};
     rows.forEach(r => { Object.entries(r).forEach(([k, v]) => { if (typeof v === 'number') sum[k] = (sum[k] || 0) + v; }); delete r.bank_account; delete r.ifsc; });
-    return { total: rows.length, sum, dueCount: rows.filter(r => r.due > 0).length, rows: rows.sort((a, b) => (b.due > 0) - (a.due > 0)).slice(0, 300) };
+    return { total: rows.length, sum, dueCount: rows.filter(r => r.due > 0 && !r.hold).length, dueSum: rows.reduce((a, r) => a + (r.due > 0 && !r.hold ? r.due : 0), 0), rows: rows.sort((a, b) => (b.due > 0) - (a.due > 0)).slice(0, 300) };
   }));
   router.get('/api/year/:kind(bonus|leave|gratuity|tds)/:year/file', h(async (req, res) => {
     await data.audit(user(req), `Downloaded ${req.params.kind} ${yr(req)}`);
@@ -157,6 +157,7 @@ function createPayrollApp() {
     router.put(`/api/${name}/:id`, h(async req => { const r = await save(req.body || {}, id(req)); await data.markStale(pool); await data.audit(user(req), `Changed ${label} ${r.name || r.designation}`); return r; }));
   };
   master('sites', 'site', data.saveSite); master('rates', 'wage rate', data.saveRate); master('employees', 'employee', data.saveEmployee);
+  router.get('/api/staff-check', h(async (req, res) => { await data.audit(user(req), 'Downloaded the staff check'); send(res, 'Staff_check.xlsx', XLSX, await annual.staffCheck(siteId(req))); }));
   router.get('/api/setup-template', h(async (req, res) => send(res, 'Payroll_setup.xlsx', XLSX, await excel.setupTemplate())));
   router.post('/api/setup-import', file, h(req => excel.importSetup(req.file.buffer, user(req))));
 
@@ -188,37 +189,29 @@ function createPayrollApp() {
     if (!run) throw data.fail('Calculate the month first.');
     if (run.status !== 'locked' && ['ecr', 'esic', 'bank'].includes(kind)) throw data.fail('Close the month before downloading files for EPFO, ESIC or the bank.');
     // Statutory and bank files always cover everyone; only the others can be per site.
-    const site = ['ecr', 'esic', 'bank'].includes(kind) ? null : siteId(req), slips = await data.getSlips(m, site);
+    const site = ['ecr', 'esic', 'bank'].includes(kind) ? null : siteId(req), slips = ['bank', 'summary'].includes(kind) ? await pay.payables(m, site) : await data.getSlips(m, site);
     await data.audit(user(req), `Downloaded ${kind} for ${m}`);
     const draft = run.status === 'locked' ? '' : '_DRAFT';
     if (kind === 'ecr') return send(res, `PF_ECR_${m}.txt`, 'text/plain; charset=us-ascii', excel.ecr(slips));
-    const names = { register: 'Wage_register', esic: 'ESIC', pf: 'PF_working', ptlwf: 'PT_LWF', bank: 'Bank_payment', billing: 'Client_billing' };
+    const names = { register: 'Wage_register', esic: 'ESIC', pf: 'PF_working', ptlwf: 'PT_LWF', bank: 'Bank_payment', billing: 'Client_billing', summary: 'Summary' };
     send(res, `${names[kind]}_${m}${draft}.xlsx`, XLSX, await excel.exportFile(kind, slips, m));
   }));
   // ---------- SBI payment file ----------
-  const madeFiles = async () => ({ last: 0, made: [], ...await require('../store').getDoc('payroll_sbi_files') });
-  router.get('/api/bank/:month', h(async req => {
-    const m = data.checkMonth(req.params.month), b = (await data.getSettings()).bank, f = await madeFiles();
-    return { ...sbi.summary(await data.getSlips(m, siteId(req))), ready: !!(b.debitAccount && b.debitBranch), ending: b.debitAccount.slice(-4), next: f.last ? f.last + 1 : '', made: f.made.filter(x => x.month === m) };
-  }));
+  router.get('/api/bank/:month', h(req => pay.view(data.checkMonth(req.params.month), siteId(req))));
   router.put('/api/bank', admin, h(async req => {
     const s = data.cleanSettings({ ...await data.getSettings(), bank: req.body || {} });
     if (!s.bank.debitAccount || !s.bank.debitBranch) throw data.fail('Enter the account number and branch code.');
     await require('../store').setDoc('payroll_settings', s); await data.audit(user(req), `Changed the account salaries are paid from (ending ${s.bank.debitAccount.slice(-4)})`);
   }));
-  router.get('/api/bank/:month/:kind(sbi|other)', h(async (req, res) => {
-    const m = data.checkMonth(req.params.month), { kind } = req.params, run = await data.getRun(m), bank = (await data.getSettings()).bank, on = data.date(req.query.date, 'Payment date');
-    if (!run || run.status !== 'locked') throw data.fail('Close the month first.');
-    if (!bank.debitAccount || !bank.debitBranch) throw data.fail('Enter the account salaries are paid from first.');
-    if (!on || on < new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)) throw data.fail('Choose today or a later payment date.');
-    const no = Number(req.query.no); if (!Number.isInteger(no) || no < 1 || no > 99999999) throw data.fail('Enter the file number.');
-    const f = await madeFiles(); if (f.made.some(x => x.no === no)) throw data.fail(`File number ${no} is already used. Use ${f.last + 1}.`);
-    const site = siteId(req), slips = await data.getSlips(m, site), text = sbi.file(slips, kind, on, bank, no, (await data.getSettings()).company.name); if (!text) throw data.fail('No one to pay in this file.');
-    const t = sbi.summary(slips)[kind], where = site ? slips[0].site.name : 'All sites', what = kind === 'sbi' ? 'SBI accounts' : 'other banks';
-    await require('../store').setDoc('payroll_sbi_files', { last: Math.max(f.last, no), made: [...f.made, { no, month: m, kind, site: where, people: t.people, total: t.total, date: on }].slice(-2000) });
-    await data.audit(user(req), `SBI file ${no} for ${m}, ${where}, ${what}: ${t.people} people, ${t.total}`);
-    send(res, `SBI_${no}_${where.replace(/[^A-Za-z0-9]+/g, '_')}_${m}_${kind === 'sbi' ? 'SBI' : 'NEFT'}.txt`, 'text/plain; charset=us-ascii', text);
-  }));
+  const notepad = (res, f) => send(res, f.name, 'text/plain; charset=us-ascii', f.text), body = req => req.body || {};
+  router.get('/api/bank/:month/:kind(sbi|other)', h(async (req, res) => notepad(res, await pay.makeFile(data.checkMonth(req.params.month), req.params.kind, { date: req.query.date, no: req.query.no, site: siteId(req) }, user(req)))));
+  router.get('/api/bank-file/:id', h(async (req, res) => notepad(res, await pay.again(id(req), user(req)))));
+  router.post('/api/bank-file/:id/cancel', admin, h(req => pay.cancel(id(req), user(req))));
+  router.get('/api/pay/:month', h(req => pay.people(req.params.month, req.query.q)));
+  router.post('/api/pay/:month/:id/hand', h(req => pay.byHand(data.checkMonth(req.params.month), id(req), body(req).date, user(req))));
+  router.post('/api/pay/:month/:id/not-paid', h(req => pay.notPaid(data.checkMonth(req.params.month), id(req), user(req))));
+  router.post('/api/employees/:id/hold', h(req => pay.hold(id(req), String(body(req).reason || ''), user(req))));
+  router.post('/api/employees/:id/release', h(req => pay.hold(id(req), null, user(req))));
   router.get('/payslips/:month', office, h(async (req, res) => {
     const m = data.checkMonth(req.params.month), run = await data.getRun(m), emp = Number(req.query.employee) || null, site = siteId(req);
     if (!run) throw data.fail('Calculate the month first.');
@@ -230,6 +223,7 @@ function createPayrollApp() {
     res.type('html').send(register.registerPage(await data.getSlips(m, siteId(req)), run, m));
   }));
   router.get('/cards', office, h(async (req, res) => { res.type('html').send(await extras.cards(siteId(req), base(req))); }));
+  router.get('/papers', office, h(async (req, res) => { res.type('html').send(await annual.papers(String(req.query.kind), siteId(req), Number(req.query.employee) || null)); }));
   router.get('/letter/:id', office, h(async (req, res) => { res.type('html').send(await annual.letter(id(req))); }));
   router.get('/settlement/:id', office, h(async (req, res) => { res.type('html').send(await annual.settlement(id(req))); }));
 
@@ -244,6 +238,6 @@ function createPayrollApp() {
     res.sendFile(path.join(__dirname, '..', 'public', 'payroll', 'index.html'));
   });
   router.get('*', (req, res) => res.redirect('/payroll/'));
-  return { router, init: data.init, audit: data.audit };
+  return { router, init: async () => { await data.init(); await pay.init(); }, audit: data.audit };
 }
 module.exports = { createPayrollApp };

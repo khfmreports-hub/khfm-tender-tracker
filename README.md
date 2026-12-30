@@ -88,6 +88,10 @@ settings are kept in the same database, in tables starting with `biddesk_`.
 3. Look at the total and the "things to check", then press "Salary is correct".
 4. Download the SBI file (Notepad), payslips, wage register, PF and ESIC files.
 
+**Who is paid:** a person goes into an SBI file only for what is still due, so a second file never pays anyone twice. Hold a salary, mark a transfer the bank sent back, or mark cash under Pay > Hold salary or failed payment. A returned salary goes into the next file with the bank details saved now.
+
+**Staff papers:** ID card, bio-data with the PF joining particulars, and gratuity nomination (Form XI in Maharashtra, Form III elsewhere), under Staff. PF Forms 11 and 2 and gratuity Form F ended in 2026.
+
 **SBI file:** `account#IFSC#date#debit#credit#file number#name#NEFT#` (no `NEFT#` for SBI accounts),
 one debit line then one line per person. SBI accounts and other banks are separate files.
 It must match the file structure set in YONO Business; try a small test file first.

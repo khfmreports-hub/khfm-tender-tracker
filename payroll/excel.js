@@ -1,6 +1,7 @@
 // Excel templates, imports and the monthly files (registers, PF, ESIC, bank…).
 const ExcelJS = require('exceljs');
 const data = require('./data');
+const sbi = require('./sbi');
 const { COMPONENTS, LABELS, daysInMonth, rupee } = require('./calc');
 
 const SETUP = {
@@ -204,10 +205,24 @@ const EXPORTS = {
     addSheet(wb, 'PT summary', [['state', 'State'], ['rate', 'PT per person'], ['n', 'Employees', 1], ['amt', 'Amount', 1]], [...byRate.values()], { totals: true });
     addSheet(wb, 'LWF', [...who, ['state', 'State'], ['ee', 'Employee', 1], ['er', 'Employer', 1]], slips.filter(s => s.lwf.ee || s.lwf.er).map(s => ({ ...flat(s), state: s.site.state, ee: s.lwf.ee, er: s.lwf.er })), { totals: true });
   },
-  bank(wb, slips, month) {
-    const pay = slips.filter(s => s.net > 0), ok = s => s.emp.bank_account && s.emp.ifsc;
-    addSheet(wb, 'Bank payment', [['name', 'Beneficiary name'], ['ac', 'Account number'], ['ifsc', 'IFSC'], ['amt', 'Amount'], ['note', 'Narration']], pay.filter(ok).map(s => ({ name: s.emp.name, ac: s.emp.bank_account, ifsc: s.emp.ifsc, amt: s.net, note: `SALARY ${month} ${s.emp.code}` })), { textKeys: ['ac'] });
-    addSheet(wb, 'Pay separately', [...who, ['net', 'Net pay', 1]], pay.filter(s => !ok(s)).map(s => ({ ...flat(s), net: s.net })), { totals: true });
+  // Rows here come from pay.payables: only what is still due, and who is on hold.
+  bank(wb, rows, month) {
+    const p = sbi.split(rows), ok = [...p.sbi, ...p.other];
+    addSheet(wb, 'Bank payment', [['name', 'Beneficiary name'], ['ac', 'Account number'], ['ifsc', 'IFSC'], ['amt', 'Amount'], ['note', 'Narration']], ok.map(s => ({ name: s.emp.name, ac: s.emp.bank_account, ifsc: s.emp.ifsc, amt: s.due, note: `SALARY ${month} ${s.emp.code}` })), { textKeys: ['ac'] });
+    addSheet(wb, 'Not in the list', [['code', 'Code'], ['name', 'Name'], ['site', 'Site'], ['due', 'Net pay', 1], ['why', 'Why']], [...p.held.map(r => ({ ...r, why: 'On hold: ' + r.why })), ...p.left], { totals: true });
+  },
+  // One workbook in place of the many summary reports.
+  summary(wb, rows) {
+    const r = Number, cols = [['people', 'People', 1], ['days', 'Paid days', 1], ['ot', 'Overtime', 1], ['gross', 'Gross salary', 1], ['pf', 'PF cut', 1], ['esi', 'ESIC cut', 1], ['pt', 'PT', 1], ['lwf', 'LWF cut', 1], ['tds', 'Income tax', 1], ['other', 'Loan, advance, other', 1], ['net', 'Net salary', 1], ['paid', 'Paid', 1], ['held', 'On hold', 1], ['due', 'Still to pay', 1], ['cost', 'Total cost with PF and ESIC', 1], ['bill', 'Bill before service charge and GST', 1]];
+    const one = s => ({ people: 1, days: s.paidDays, ot: s.ot, gross: s.gross, pf: s.pf.ee, esi: s.esi.ee, pt: s.pt, lwf: s.lwf.ee, tds: s.tds || 0, other: (s.loan || 0) + s.advance + s.otherDed, net: s.net, paid: s.paid, held: s.hold ? s.due : 0, due: s.hold ? 0 : s.due, cost: s.employerCost, bill: s.bill });
+    const by = (title, heads, key) => { const m = new Map(); rows.forEach(s => { const k = key(s), id = k.join('|'), t = m.get(id) || Object.fromEntries(heads.map((h, i) => [h[0], k[i]])), v = one(s); Object.keys(v).forEach(x => { t[x] = r(((t[x] || 0) + v[x]).toFixed(2)); }); m.set(id, t); });
+      addSheet(wb, title, [...heads, ...cols], [...m.values()].sort((a, b) => String(a[heads[0][0]]).localeCompare(String(b[heads[0][0]]))), { totals: true }); };
+    const client = s => s.site.client || s.site.name;
+    by('By client', [['client', 'Client']], s => [client(s)]);
+    by('By site', [['client', 'Client'], ['site', 'Site']], s => [client(s), s.site.name]);
+    by('By state', [['state', 'State']], s => [s.site.state || 'No state']);
+    by('By designation', [['designation', 'Designation']], s => [s.designation]);
+    addSheet(wb, 'Everyone', [...who, ['net', 'Net salary', 1], ['paid', 'Paid', 1], ['due', 'Not paid', 1], ['status', 'Status'], ['why', 'Reason for hold'], ['via', 'File number'], ['on', 'Date paid']], rows.map(s => ({ ...flat(s), net: s.net, paid: s.paid, due: s.due, status: sbi.status(s), why: s.hold && s.due ? s.hold : '', via: s.via, on: s.paid_on ? s.paid_on.split('-').reverse().join('/') : '' })), { totals: true });
   },
   billing(wb, slips) {
     addSheet(wb, 'Client billing', [['client', 'Client'], ['site', 'Site'], ['basis', 'Billed on'], ['employees', 'Employees', 1], ['days', 'Paid days', 1], ['amount', 'Amount', 1], ['sp', 'Service %'], ['service', 'Service charge', 1], ['taxable', 'Taxable value', 1], ['gp', 'GST %'], ['gst', 'GST', 1], ['total', 'Bill total', 1], ['cost', 'Our salary cost', 1], ['margin', 'Margin before other costs', 1]], billing(slips), { totals: true });
@@ -223,4 +238,4 @@ function totals(slips, settings) {
   t.pfTotal = t.pfEe + t.eps + t.erEpf + t.edli + t.pfAdmin; t.esiTotal = t.esiEe + t.esiEr; t.lwfTotal = t.lwfEe + t.lwfEr;
   return t;
 }
-module.exports = { ExcelJS, addSheet, buffer, setupTemplate, attendanceTemplate, importSetup, importAttendance, ecr, exportFile, EXPORTS, billing, totals };
+module.exports = { SETUP, ExcelJS, addSheet, buffer, setupTemplate, attendanceTemplate, importSetup, importAttendance, ecr, exportFile, EXPORTS, billing, totals };
