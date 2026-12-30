@@ -14,6 +14,7 @@ const onboard = require('../payroll/onboard');
 const extras = require('../payroll/extras');
 const register = require('../payroll/register');
 const pay = require('../payroll/pay');
+const reportSites = require('../payroll/report-sites');
 const { pool } = data;
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } }).single('file');
@@ -158,6 +159,8 @@ function createPayrollApp() {
   };
   master('sites', 'site', data.saveSite); master('rates', 'wage rate', data.saveRate); master('employees', 'employee', data.saveEmployee);
   router.get('/api/staff-check', h(async (req, res) => { await data.audit(user(req), 'Downloaded the staff check'); send(res, 'Staff_check.xlsx', XLSX, await annual.staffCheck(siteId(req))); }));
+  router.get('/api/report-sites', h(() => reportSites.list()));
+  router.post('/api/report-sites', h(async req => { const r = await reportSites.bring((req.body || {}).sites, user(req)); await data.markStale(pool); return r; }));
   router.get('/api/setup-template', h(async (req, res) => send(res, 'Payroll_setup.xlsx', XLSX, await excel.setupTemplate())));
   router.post('/api/setup-import', file, h(req => excel.importSetup(req.file.buffer, user(req))));
 

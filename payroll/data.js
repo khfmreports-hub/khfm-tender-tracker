@@ -68,6 +68,7 @@ async function init() {
       kind TEXT NOT NULL, mime TEXT NOT NULL, data BYTEA NOT NULL, UNIQUE (joiner_id, kind));
     ALTER TABLE pr_employees ADD COLUMN IF NOT EXISTS token TEXT UNIQUE;
     ALTER TABLE pr_runs ADD COLUMN IF NOT EXISTS dues JSONB;
+    ALTER TABLE pr_sites ADD COLUMN IF NOT EXISTS report_id TEXT UNIQUE;
     ALTER TABLE pr_rates ADD COLUMN IF NOT EXISTS ${money('ot_day_rate')};
     ALTER TABLE pr_attendance ADD COLUMN IF NOT EXISTS ${money('ot_days')};
     CREATE TABLE IF NOT EXISTS pr_loans (
