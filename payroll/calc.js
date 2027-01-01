@@ -3,6 +3,7 @@
 // payslips and statutory files always add up to the same totals.
 const { BENEFIT_SETTINGS, TAX_YEARS, bonusWages, monthlyTds, taxYear } = require('./benefits');
 const { recoverLoans } = require('./checks');
+const heads = require('./heads');
 const COMPONENTS = ['basic', 'da', 'hra', 'conveyance', 'washing', 'special'];
 const LABELS = { basic: 'Basic', da: 'DA', hra: 'HRA', conveyance: 'Conveyance', washing: 'Washing allowance', special: 'Special allowance' };
 
@@ -12,7 +13,7 @@ const DEFAULT_SETTINGS = {
   ot: { multiplier: 2, hoursPerDay: 8 },
   // Components left out of "wages" (Code on Wages). If everything left out is
   // more than excludedCapPct of total pay, the excess is added back to wages.
-  wages: { excluded: ['hra', 'conveyance', 'washing'], excludedCapPct: 50 },
+  wages: { excluded: ['hra', 'conveyance', 'washing', ...heads.NOT_WAGES], excludedCapPct: 50 },
   pf: { ceiling: 25000, eePct: 12, erPct: 12, epsPct: 8.33, edliPct: 0.5, adminPct: 0.5, adminMin: 500, epsMaxAge: 58 },
   esi: { ceiling: 21000, ceilingDisabled: 25000, eePct: 0.75, erPct: 3.25, dailyExempt: 176 },
   // Monthly gross above "above" pays "amount" ("feb" in February).
@@ -54,7 +55,7 @@ function esiPeriodStart(month) {
 }
 
 function codeWages(parts, other, settings) {
-  const total = COMPONENTS.reduce((a, k) => a + num(parts[k]), 0) + other;
+  const total = heads.sum(parts) + other;
   const left = settings.wages.excluded.reduce((a, k) => a + num(parts[k]), 0) + other;
   const cap = pct(total, settings.wages.excludedCapPct);
   return total - left + Math.max(0, left - cap);
@@ -86,7 +87,15 @@ function computeSlip({ emp, rate, site, att, settings, month, esiContinuing = fa
     earn[k] = rupee(num(rate[k]) * factor);
     full[k] = num(rate[k]) * (daily ? 26 : 1);
   });
-  const fullWages = codeWages(full, 0, settings);
+  // The other Maxus pay heads: a fixed rate for the post, plus any amount typed for the month.
+  const rx = rate.extra || {}, ax = att.extra || {}, more = {}, moreFull = {}, cuts = {};
+  new Set([...Object.keys(rx), ...Object.keys(ax)]).forEach(k => {
+    if (!heads.isHead(k)) return;
+    if (k.startsWith('d.')) { const v = rupee(ax[k]); if (v) cuts[k] = v; return; }
+    const v = rupee(num(rx[k]) * factor) + rupee(ax[k]); if (v) more[k] = v;
+    if (num(rx[k])) moreFull[k] = num(rx[k]) * (daily ? 26 : 1);
+  });
+  const fullWages = codeWages({ ...full, ...moreFull }, 0, settings);
   const otHours = num(att.ot_hours);
   const otRate = num(rate.ot_rate) || clean(fullWages / 26 / settings.ot.hoursPerDay * settings.ot.multiplier);
   // Extra duties counted in days: their own rate, or the hourly rule for a full day.
@@ -95,15 +104,19 @@ function computeSlip({ emp, rate, site, att, settings, month, esiContinuing = fa
   const otherEarn = rupee(att.other_earning);
   // Leave encashment is a day's wages for each day and is not PF/ESIC wages.
   const encash = rupee(fullWages / 26 * encashDays);
-  const basic = COMPONENTS.reduce((a, k) => a + earn[k], 0) + otherEarn;
+  const basic = heads.sum(earn) + heads.sum(more) + otherEarn;
   const minWage = num(rate.min_wage), share = daily ? paidDays / 26 : factor;
   // Bonus paid with each month's salary, where the site works that way.
-  const before = rupee(codeWages({ ...earn, special: earn.special + otherEarn }, ot, settings));
+  const parts = { ...earn, ...more, special: earn.special + otherEarn };
+  const before = rupee(codeWages(parts, ot, settings));
   const bonusBase = bonusWages(before, fullWages, minWage, share, settings.bonus);
-  const bonus = site.bonus_mode === 'monthly' ? rupee(bonusBase * settings.bonus.pct / 100) : 0;
-  const gross = basic + ot + bonus + encash;
+  // A bonus typed in the rate or the month is used as it is, not added to the yearly rule.
+  const typedBonus = num(more['p.bonus']) + num(more['p.bonus_variable']);
+  const autoBonus = site.bonus_mode === 'monthly' && !typedBonus ? rupee(bonusBase * settings.bonus.pct / 100) : 0, bonus = autoBonus + typedBonus;
+  const gross = basic + ot + autoBonus + encash;
   // Other earnings (arrears etc.) count as wages; overtime and bonus do not.
-  const wages = rupee(codeWages({ ...earn, special: earn.special + otherEarn }, ot + bonus, settings));
+  const wages = rupee(codeWages(parts, ot + autoBonus, settings));
+  delete more['p.bonus']; delete more['p.bonus_variable']; // shown once, as Bonus
   if (leaveBalance !== null && leaveTaken + encashDays > Math.max(0, leaveBalance)) warnings.push(`Leave used is more than the leave balance (${Math.max(0, leaveBalance)})`);
   if (minWage && fullWages < minWage) warnings.push(`Wage rate is below the minimum wage set for ${att.designation || 'this designation'}`);
 
@@ -148,13 +161,13 @@ function computeSlip({ emp, rate, site, att, settings, month, esiContinuing = fa
   }
 
   const monthsAfter = emp.dol && emp.dol <= monthEnd(month) ? 0 : (15 - Number(month.slice(5))) % 12; // months left to March
-  const tax = monthlyTds({ past: taxPast, gross, pt, monthlyFull: COMPONENTS.reduce((a, k) => a + full[k], 0), monthsAfter, regime: emp.tax_regime === 'old' ? 'old' : 'new', deductions: emp.tax_deductions, pan: emp.pan }, settings.tds);
+  const tax = monthlyTds({ past: taxPast, gross, pt, monthlyFull: heads.sum(full) + heads.sum(moreFull), monthsAfter, regime: emp.tax_regime === 'old' ? 'old' : 'new', deductions: emp.tax_deductions, pan: emp.pan }, settings.tds);
   if (tax.tds && !emp.pan) warnings.push('PAN missing: income tax taken at the higher rate');
   if (tax.annual && !TAX_YEARS.includes(taxYear(month))) warnings.push('Income tax slabs have not been checked for this tax year');
   if (tax.surcharge) warnings.push('Income above 50 lakh: surcharge is not worked out here');
 
   const advance = rupee(att.advance), otherDed = rupee(att.other_deduction);
-  const beforeLoan = pf.ee + esi.ee + pt + lwf.ee + tax.tds + advance + otherDed;
+  const beforeLoan = pf.ee + esi.ee + pt + lwf.ee + tax.tds + advance + otherDed + heads.sum(cuts);
   // Loan instalments give way so that all deductions stay within half the pay.
   const back = recoverLoans(loans, gross / 2 - beforeLoan), loan = back.total;
   if (back.short && gross) warnings.push('Loan instalment reduced to keep deductions within half of the salary');
@@ -177,7 +190,7 @@ function computeSlip({ emp, rate, site, att, settings, month, esiContinuing = fa
     : clean(num(rate.bill_rate) * factor + (otHours + otDays * settings.ot.hoursPerDay) * num(rate.bill_ot_rate));
 
   return { present: num(att.days), holidays: num(att.paid_leave), leaveTaken, encashDays, encash, bonus, bonusBase, minWage, fullWages, tds: tax.tds, tax, marks: att.marks || null,
-    rate: { type: rate.rate_type || 'monthly', ...Object.fromEntries(COMPONENTS.map(k => [k, num(rate[k])])) }, paidDays, basis, otHours, otRate, otDays, otDayRate: clean(otDayRate), earn, ot, otherEarn, gross, wages, pf, esi, pt, lwf, advance, loan, loanParts: back.parts, otherDed, deductions, net, ncp, employerCost: clean(employerCost), bill, warnings, errors };
+    rate: { type: rate.rate_type || 'monthly', ...Object.fromEntries(COMPONENTS.map(k => [k, num(rate[k])])), extra: rx }, more, cuts, paidDays, basis, otHours, otRate, otDays, otDayRate: clean(otDayRate), earn, ot, otherEarn, gross, wages, pf, esi, pt, lwf, advance, loan, loanParts: back.parts, otherDed, deductions, net, ncp, employerCost: clean(employerCost), bill, warnings, errors };
 }
 
 module.exports = { COMPONENTS, LABELS, DEFAULT_SETTINGS, computeSlip, codeWages, profTax, daysInMonth, monthEnd, esiPeriodStart, rupee };

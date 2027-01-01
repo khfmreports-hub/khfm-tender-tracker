@@ -3,12 +3,13 @@
 const { pool } = require('../db');
 const store = require('../store');
 const { COMPONENTS, DEFAULT_SETTINGS, computeSlip, esiPeriodStart, daysInMonth } = require('./calc');
+const heads = require('./heads');
 const { leaveLedger, taxYear } = require('./benefits');
 const { unmarked } = require('./checks');
 
 const FIRST_MONTH = '2026-10'; // first full month under the Rs 25,000 PF ceiling
 const SITE_COLS = ['code', 'name', 'client', 'state', 'day_basis', 'bill_mode', 'service_pct', 'gst_pct', 'bonus_mode', 'active'];
-const RATE_COLS = ['site_id', 'designation', 'rate_type', ...COMPONENTS, 'ot_rate', 'bill_rate', 'bill_ot_rate', 'min_wage', 'ot_day_rate', 'duties'];
+const RATE_COLS = ['site_id', 'designation', 'rate_type', ...COMPONENTS, 'ot_rate', 'bill_rate', 'bill_ot_rate', 'min_wage', 'ot_day_rate', 'duties', 'extra'];
 const EMP_COLS = ['code', 'name', 'father_name', 'gender', 'dob', 'doj', 'dol', 'site_id', 'designation', 'phone', 'uan', 'esic_no',
   'bank_account', 'ifsc', 'pf_applicable', 'pf_basis', 'eps_member', 'esi_mode', 'disabled',
   'pan', 'employment_type', 'skill', 'exit_reason', 'address', 'permanent_address', 'birth_place', 'education', 'nominee', 'nominee_relation', 'family', 'id_last4', 'id_mark', 'tax_regime', 'tax_deductions', 'bank_name'];
@@ -71,6 +72,8 @@ async function init() {
     ALTER TABLE pr_sites ADD COLUMN IF NOT EXISTS report_id TEXT UNIQUE;
     ALTER TABLE pr_rates ADD COLUMN IF NOT EXISTS ${money('ot_day_rate')};
     ALTER TABLE pr_attendance ADD COLUMN IF NOT EXISTS ${money('ot_days')};
+    ALTER TABLE pr_rates ADD COLUMN IF NOT EXISTS extra JSONB;
+    ALTER TABLE pr_attendance ADD COLUMN IF NOT EXISTS extra JSONB;
     CREATE TABLE IF NOT EXISTS pr_loans (
       id SERIAL PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES pr_employees(id), amount NUMERIC(12,2) NOT NULL, monthly NUMERIC(12,2) NOT NULL,
       start TEXT NOT NULL, note TEXT, status TEXT NOT NULL DEFAULT 'active', created_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -110,6 +113,13 @@ async function addStates() {
   }
   await markStale(pool); await audit('update', 'Added professional tax for Andhra Pradesh and Telangana'); await store.setDoc(KEY, { done: true });
 }
+// The Maxus pay heads that are not wages (bonus, transport…), added once to saved rules.
+async function addHeads() {
+  const KEY = 'payroll_heads_2027'; if (await store.getDoc(KEY)) return;
+  const s = await store.getDoc('payroll_settings');
+  if (s && s.wages && Array.isArray(s.wages.excluded)) await store.setDoc('payroll_settings', { ...s, wages: { ...s.wages, excluded: [...new Set([...s.wages.excluded, ...heads.NOT_WAGES])] } });
+  await audit('update', 'Added the other Maxus pay and deduction columns'); await store.setDoc(KEY, { done: true });
+}
 const markStale = c => c.query("UPDATE pr_runs SET stale = true WHERE status = 'draft'");
 
 async function getSettings() {
@@ -126,7 +136,7 @@ function cleanSettings(b) {
   if (out.bank.debitBranch && !/^\d{5}$/.test(out.bank.debitBranch)) throw fail('The SBI branch code should be 5 digits.');
   for (const g of ['ot', 'pf', 'esi', 'bonus', 'leave', 'gratuity', 'tds']) { out[g] = {}; Object.keys(DEFAULT_SETTINGS[g]).forEach(k => { out[g][k] = n((b[g] || {})[k], `${g.toUpperCase()} ${k}`); }); }
   if (!out.ot.hoursPerDay || !out.leave.daysPer || !out.gratuity.divisor) throw fail('Hours per day, days per leave and the gratuity divisor cannot be zero.');
-  out.wages = { excluded: ((b.wages || {}).excluded || []).filter(k => COMPONENTS.includes(k) && k !== 'basic' && k !== 'da'), excludedCapPct: n((b.wages || {}).excludedCapPct, 'Allowance limit') };
+  out.wages = { excluded: ((b.wages || {}).excluded || []).filter(k => (COMPONENTS.includes(k) && k !== 'basic' && k !== 'da') || (heads.isHead(k) && k.startsWith('p.'))), excludedCapPct: n((b.wages || {}).excludedCapPct, 'Allowance limit') };
   out.pt = (b.pt || []).map(r => ({ state: String(r.state || '').trim(), gender: ['M', 'F'].includes(r.gender) ? r.gender : 'A', above: n(r.above, 'PT limit'), amount: n(r.amount, 'PT amount'), feb: n(r.feb, 'PT February amount') }));
   out.lwf = (b.lwf || []).map(r => ({ state: String(r.state || '').trim(), months: String(r.months || '').replace(/[^\d,]/g, ''), employee: n(r.employee, 'LWF employee'), employer: n(r.employer, 'LWF employer') }));
   if ([...out.pt, ...out.lwf].some(r => !r.state)) throw fail('Every PT and LWF row needs a state.');
@@ -156,6 +166,13 @@ function date(v, label) {
 }
 const pick = (v, map, dflt, label) => { const s = text(v).toLowerCase(); if (!s) return dflt; if (s in map) return map[s]; throw fail(`${label}: "${v}" is not one of ${[...new Set(Object.values(map))].join(', ')}`); };
 
+// Amounts for the other Maxus heads. null = none were sent, so keep what is stored.
+function extraOf(b, rateOnly) {
+  const keys = Object.keys(b).filter(heads.isHead); if (!keys.length && !b.extra) return null;
+  const all = { ...(b.extra || {}) }, out = {}; keys.forEach(k => { all[k] = b[k]; });
+  Object.keys(all).forEach(k => { if (!heads.isHead(k) || (rateOnly && k.startsWith('d.'))) return; const v = amount(all[k], heads.nameOf(k)); if (v) out[k] = v; });
+  return out;
+}
 function cleanSite(b) {
   const s = { code: text(b.code).toUpperCase(), name: text(b.name), client: text(b.client) || null, state: text(b.state) || null,
     day_basis: pick(b.day_basis, { 26: '26', calendar: 'calendar' }, '26', 'Day basis'),
@@ -168,6 +185,7 @@ function cleanRate(b) {
   const r = { site_id: Number(b.site_id) || null, designation: text(b.designation), rate_type: pick(b.rate_type, { monthly: 'monthly', daily: 'daily' }, 'monthly', 'Rate type') };
   r.duties = text(b.duties).slice(0, 500) || null;
   [...COMPONENTS, 'ot_rate', 'bill_rate', 'bill_ot_rate', 'min_wage', 'ot_day_rate'].forEach(k => { r[k] = amount(b[k], k.replace(/_/g, ' ')); });
+  r.extra = extraOf(b, true) || {};
   if (!r.site_id) throw fail('Site is needed');
   if (!r.designation) throw fail('Designation is needed');
   return r;
@@ -208,6 +226,7 @@ function cleanAttendance(b) {
   if (a.days + a.paid_leave + a.earned_leave > 31) throw fail('Days are more than 31');
   if (a.ot_days > 31) throw fail('OT days are more than 31');
   if (a.ot_hours > 400) throw fail('OT hours look too high');
+  a.extra = extraOf(b);
   return a;
 }
 
@@ -247,12 +266,12 @@ async function saveAttendance(month, rows, user, summary, onlySites) {
       catch (x) { throw x.userFacing ? fail(`${e.name}: ${x.message}`) : x; }
     });
     await c.query(
-      `INSERT INTO pr_attendance (month, employee_id, site_id, designation, ${ATT_COLS.join(', ')}, marks, updated_by)
-       SELECT $1, employee_id, site_id, designation, ${ATT_COLS.join(', ')}, marks, $3
-       FROM jsonb_to_recordset($2::jsonb) AS x(employee_id int, site_id int, designation text, ${ATT_COLS.map(k => k + ' numeric').join(', ')}, marks jsonb)
+      `INSERT INTO pr_attendance (month, employee_id, site_id, designation, ${ATT_COLS.join(', ')}, marks, extra, updated_by)
+       SELECT $1, employee_id, site_id, designation, ${ATT_COLS.join(', ')}, marks, extra, $3
+       FROM jsonb_to_recordset($2::jsonb) AS x(employee_id int, site_id int, designation text, ${ATT_COLS.map(k => k + ' numeric').join(', ')}, marks jsonb, extra jsonb)
        ON CONFLICT (month, employee_id) DO UPDATE SET site_id = EXCLUDED.site_id, designation = EXCLUDED.designation, ${ATT_COLS.map(k => `${k} = EXCLUDED.${k}`).join(', ')},
          marks = COALESCE(EXCLUDED.marks, CASE WHEN (pr_attendance.days, pr_attendance.paid_leave, pr_attendance.earned_leave) = (EXCLUDED.days, EXCLUDED.paid_leave, EXCLUDED.earned_leave) THEN pr_attendance.marks END),
-         updated_by = EXCLUDED.updated_by, updated_at = now()`,
+         extra = COALESCE(EXCLUDED.extra, pr_attendance.extra), updated_by = EXCLUDED.updated_by, updated_at = now()`,
       [month, JSON.stringify(ready), user]);
     await c.query("UPDATE pr_runs SET stale = true WHERE month = $1", [month]);
     await audit(user, `Attendance ${month}: ${summary || rows.length + ' employee(s) saved'}`, c);
@@ -263,13 +282,21 @@ async function attendanceSheet(month, siteId, onlySites) {
   checkMonth(month);
   const { rows } = await pool.query(
     `SELECT e.id AS employee_id, e.code, e.name, coalesce(a.designation, e.designation) AS designation, s.code AS site_code, s.name AS site_name,
-       (a.employee_id IS NOT NULL) AS entered, (a.marks IS NOT NULL) AS daily, ${ATT_COLS.map(k => `a.${k}::float AS ${k}`).join(', ')}
+       (a.employee_id IS NOT NULL) AS entered, (a.marks IS NOT NULL) AS daily, a.extra, ${ATT_COLS.map(k => `a.${k}::float AS ${k}`).join(', ')}
      FROM pr_employees e LEFT JOIN pr_attendance a ON a.employee_id = e.id AND a.month = $1
      JOIN pr_sites s ON s.id = coalesce(a.site_id, e.site_id)
      WHERE ($2::int IS NULL OR s.id = $2) AND ($3::int[] IS NULL OR s.id = ANY($3)) AND (a.employee_id IS NOT NULL OR
        ((e.dol IS NULL OR e.dol >= $1 || '-01') AND (e.doj IS NULL OR e.doj <= $1 || '-31')))
      ORDER BY s.name, e.name, e.code`, [month, siteId || null, onlySites || null]);
   return rows;
+}
+
+// Heads typed at a site this month or in the two before it, so its sheet has those columns.
+async function headsInUse(month, siteId) {
+  const from = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 3, 1)).toISOString().slice(0, 7);
+  const { rows } = await pool.query(`SELECT DISTINCT s.code AS site, k FROM pr_attendance a JOIN pr_sites s ON s.id = a.site_id, jsonb_object_keys(coalesce(a.extra, '{}')) k WHERE a.month >= $1 AND a.month <= $2 AND ($3::int IS NULL OR a.site_id = $3)`, [from, month, siteId || null]);
+  const m = new Map(); rows.forEach(r => { if (!m.has(r.site)) m.set(r.site, new Set()); m.get(r.site).add(r.k); });
+  return { of: code => heads.inOrder(m.get(code) || new Set()), all: heads.inOrder(new Set(rows.map(r => r.k))) };
 }
 
 // ---------- What earlier months add up to ----------
@@ -387,4 +414,4 @@ async function setLock(month, lock, user) {
   });
 }
 
-module.exports = { addStates, assertOpen, loansRecovered, openings, leaveYears, leaveOpening, saveOpening, cleanEmployee, date, SKILLS, EXITS, FIRST_MONTH, pool, init, fail, tx, audit, checkMonth, markStale, getSettings, cleanSettings, saveSite, saveRate, saveEmployee, cleanAttendance, saveAttendance, attendanceSheet, calculate, getRun, getSlips, setLock, SITE_COLS, RATE_COLS, EMP_COLS, ATT_COLS };
+module.exports = { addStates, addHeads, headsInUse, assertOpen, loansRecovered, openings, leaveYears, leaveOpening, saveOpening, cleanEmployee, date, SKILLS, EXITS, FIRST_MONTH, pool, init, fail, tx, audit, checkMonth, markStale, getSettings, cleanSettings, saveSite, saveRate, saveEmployee, cleanAttendance, saveAttendance, attendanceSheet, calculate, getRun, getSlips, setLock, SITE_COLS, RATE_COLS, EMP_COLS, ATT_COLS };

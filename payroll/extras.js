@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const data = require('./data');
+const heads = require('./heads');
 const excel = require('./excel');
 const { MARKS, DUES, countMarks, compareSlips, dueList } = require('./checks');
 const { leaveLedger } = require('./benefits');
@@ -126,8 +127,8 @@ async function workerView(token, dob, ip) {
   const pairs = l => l.filter(x => x[1]);
   return { name: e.name, code: e.code, site: e.site_name, designation: e.designation, uan: e.uan, esic: e.esic_no, leave, loan, company: rows[0] && rows[0].company,
     slips: rows.map(({ month, data: s, paid_on }) => ({ month, paid_on, days: s.paidDays, ot_hours: s.otHours, ot_days: s.otDays || 0, gross: s.gross, deductions: s.deductions, net: s.net,
-      earn: pairs([...COMPONENTS.map(k => [k, s.earn[k]]), ['ot', s.ot], ['bonus', s.bonus], ['encash', s.encash], ['other', s.otherEarn]]),
-      less: pairs([['pf', s.pf.ee], ['esic', s.esi.ee], ['pt', s.pt], ['lwf', s.lwf.ee], ['tds', s.tds], ['loan', s.loan], ['advance', s.advance], ['otherDed', s.otherDed]]) })) };
+      earn: pairs([...COMPONENTS.map(k => [k, s.earn[k]]), ['ot', s.ot], ...heads.used([s.more]).map(k => [heads.nameOf(k), s.more[k]]), ['bonus', s.bonus], ['encash', s.encash], ['other', s.otherEarn]]),
+      less: pairs([['pf', s.pf.ee], ['esic', s.esi.ee], ['pt', s.pt], ['lwf', s.lwf.ee], ['tds', s.tds], ['loan', s.loan], ['advance', s.advance], ['otherDed', s.otherDed], ...heads.used([s.cuts]).map(k => [heads.nameOf(k), s.cuts[k]])]) })) };
 }
 // A sheet of cards to cut out: each opens that worker's own payslips.
 async function cards(siteId, base) {

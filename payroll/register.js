@@ -3,12 +3,14 @@
 const { ExcelJS, buffer } = require('./excel');
 const { daysInMonth } = require('./calc');
 const { esc } = require('./payslip');
+const { sum } = require('./heads');
+const leave = s => (s.encash || 0) + ((s.more || {})['p.leave_wages'] || 0);
 const PER_PAGE = 8;
-const extra = s => s.earn.conveyance + s.earn.washing + s.earn.special + s.otherEarn + (s.bonus || 0);
-const other = s => (s.advance || 0) + (s.loan || 0) + (s.tds || 0) + s.otherDed;
+const extra = s => s.earn.conveyance + s.earn.washing + s.earn.special + s.otherEarn + (s.bonus || 0) + sum(s.more) - ((s.more || {})['p.leave_wages'] || 0);
+const other = s => (s.advance || 0) + (s.loan || 0) + (s.tds || 0) + s.otherDed + sum(s.cuts);
 // [heading, value, add up?, width %]
 const COLS = [['SI. No.', (s, i) => i + 1, 0, 3.5], ['Name of Workman', s => `${s.emp.name} (${s.emp.code})`, 0, 11], ['Sl.No in the register of Workmen', () => '', 0, 4.5], ['Designation / Nature of work done', s => s.designation, 0, 8], ['No.of days worked', () => '', 0, 3.8], ['Units of work done', s => s.paidDays, 1, 4],
-  ['Daily Rate of wages / Piece Rate', s => (s.rate.type === 'daily' ? s.rate.basic + s.rate.da : ''), 0, 4], ['Basic Wages', s => s.earn.basic, 1, 4.6], ['Dearness Allowance', s => s.earn.da, 1, 4.8], ['Over Time', s => s.ot, 1, 4], ['HRA', s => s.earn.hra, 1, 4], ['Special Allowance', extra, 1, 4.8], ['Leave wages', s => s.encash || 0, 1, 3.6],
+  ['Daily Rate of wages / Piece Rate', s => (s.rate.type === 'daily' ? s.rate.basic + s.rate.da : ''), 0, 4], ['Basic Wages', s => s.earn.basic, 1, 4.6], ['Dearness Allowance', s => s.earn.da, 1, 4.8], ['Over Time', s => s.ot, 1, 4], ['HRA', s => s.earn.hra, 1, 4], ['Special Allowance', extra, 1, 4.8], ['Leave wages', leave, 1, 3.6],
   ['Total Earnings', s => s.gross, 1, 5], ['PF', s => s.pf.ee, 1, 4], ['ESI', s => s.esi.ee, 1, 3.4], ['Prof. Tax', s => s.pt, 1, 3.8], ['Labour Welfare Fund', s => s.lwf.ee, 1, 3.8], ['Advance / Other Deductions', other, 1, 5], ['Total Deductions', s => s.deductions, 1, 5], ['Net Amount Paid', s => s.net, 1, 4.6], ['Signature / Thumb Impression of Workmen / Bank AC No.', () => '', 0, 5.6], ['Initials of contractor or his representative', () => '', 0, 5.6]];
 const WIDE = COLS.reduce((a, c) => a + c[3], 0);
 const NOS = [['1', 1], ['2', 1], ['3', 1], ['4', 1], ['5', 1], ['6', 1], ['7', 1], ['8', 1], ['9', 1], ['10', 1], ['11', 3], ['12', 1], ['13', 6], ['14', 1], ['15', 1], ['16', 1]];

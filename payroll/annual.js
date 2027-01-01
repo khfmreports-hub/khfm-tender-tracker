@@ -5,6 +5,7 @@ const { SETUP, ExcelJS, addSheet, buffer } = require('./excel');
 const { COMPONENTS, daysInMonth, monthEnd } = require('./calc');
 const { yearlyBonus, leaveLedger, gratuity, taxYear, annualTax } = require('./benefits');
 const { esc, inr, words } = require('./payslip');
+const heads = require('./heads');
 const { papersPage, gaps, age, PAPERS } = require('./papers');
 const { pool, fail } = data;
 const n = v => Number(v) || 0;
@@ -13,7 +14,7 @@ const dmy = s => (s ? s.split('-').reverse().join('/') : '');
 const checkYear = y => { y = Number(y); if (!(y >= 2026 && y < 2100)) throw fail('Choose a year.'); return y; };
 
 async function people(site) {
-  return (await pool.query(`SELECT e.*, s.name AS site_name, s.code AS site_code, s.state, s.active AS site_active, r.rate_type, ${COMPONENTS.map(k => 'r.' + k).join(', ')}, r.duties, r.min_wage,
+  return (await pool.query(`SELECT e.*, s.name AS site_name, s.code AS site_code, s.state, s.active AS site_active, r.rate_type, ${COMPONENTS.map(k => 'r.' + k).join(', ')}, r.extra AS rate_extra, r.duties, r.min_wage,
       (SELECT data FROM pr_slips p WHERE p.employee_id = e.id AND (data->>'fullWages')::numeric > 0 ORDER BY month DESC LIMIT 1)->>'fullWages' AS last_wages
     FROM pr_employees e LEFT JOIN pr_sites s ON s.id = e.site_id LEFT JOIN pr_rates r ON r.site_id = e.site_id AND lower(r.designation) = lower(e.designation)
     WHERE ($1::int IS NULL OR e.site_id = $1) ORDER BY s.name, e.name, e.code`, [site || null])).rows;
@@ -51,7 +52,7 @@ async function leave(year, site) {
     return { ...base(e), ...r, note, value: Math.round(Math.max(0, r.balance) * fullWages(e) / 26) };
   });
 }
-function fullWages(e) { return n(e.last_wages) || (n(e.basic) + n(e.da) + n(e.special) + n(e.washing)) * (e.rate_type === 'daily' ? 26 : 1); }
+function fullWages(e) { return n(e.last_wages) || (n(e.basic) + n(e.da) + n(e.special) + n(e.washing) + Object.entries(e.rate_extra || {}).reduce((a, [k, v]) => a + (heads.NOT_WAGES.includes(k) ? 0 : n(v)), 0)) * (e.rate_type === 'daily' ? 26 : 1); }
 async function gratuities(site) {
   const G = (await data.getSettings()).gratuity, paid = await paidMap('gratuity', null), now = today();
   return (await people(site)).map(e => {
@@ -152,8 +153,8 @@ async function monthForm(kind, month, site) {
   const slips = await data.getSlips(month, site), wb = new ExcelJS.Workbook(), co = { ...(await data.getSettings()).company, ...Object.fromEntries(Object.entries(run.settings.company).filter(x => x[1])) };
   const draft = run.status === 'locked' ? '' : ' – DRAFT', nd = daysInMonth(month), allow = o => n(o.hra) + n(o.conveyance) + n(o.washing) + n(o.special), period = `01/${month.slice(5)}/${month.slice(0, 4)} to ${dmy(monthEnd(month))}`;
   const IV = [['Sr. No. in Employee Register', s => s.emp.code], ['Name', s => s.emp.name, 22], ['Designation', s => s.designation, 16], ['Department', s => s.site.name, 18], ['Duration of payment', () => 'Monthly'], ['Wage period', () => period, 22], ['Total days worked', s => s.paidDays], ['Overtime hours', s => s.otHours + (s.otDays || 0) * run.settings.ot.hoursPerDay],
-    ['Rate: Basic', s => s.rate.basic], ['Rate: DA', s => s.rate.da], ['Rate: Allowances', s => allow(s.rate)], ['Rate: Overtime per hour', s => (s.otHours ? s.otRate : s.otDays ? Number((s.otDayRate / run.settings.ot.hoursPerDay).toFixed(2)) : '')], ['Earned: Basic', s => s.earn.basic], ['Earned: DA', s => s.earn.da], ['Earned: Allowances and other', s => allow(s.earn) + s.otherEarn + s.bonus + s.encash], ['Earned: Overtime', s => s.ot],
-    ['Total wages earned', s => s.gross], ['EPF', s => s.pf.ee], ['ESIC', s => s.esi.ee], ['Society', () => 0], ['Income tax', s => s.tds], ['Insurance', () => 0], ['Advances', s => s.advance + n(s.loan)], ['Recovery of fine', () => 0], ['Recovery for damage/loss', () => 0], ['Total deductions', s => s.deductions], ['Others (PT, LWF, other)', s => s.pt + s.lwf.ee + s.otherDed],
+    ['Rate: Basic', s => s.rate.basic], ['Rate: DA', s => s.rate.da], ['Rate: Allowances', s => allow(s.rate) + heads.sum(s.rate.extra)], ['Rate: Overtime per hour', s => (s.otHours ? s.otRate : s.otDays ? Number((s.otDayRate / run.settings.ot.hoursPerDay).toFixed(2)) : '')], ['Earned: Basic', s => s.earn.basic], ['Earned: DA', s => s.earn.da], ['Earned: Allowances and other', s => allow(s.earn) + heads.sum(s.more) + s.otherEarn + s.bonus + s.encash], ['Earned: Overtime', s => s.ot],
+    ['Total wages earned', s => s.gross], ['EPF', s => s.pf.ee], ['ESIC', s => s.esi.ee], ['Society', () => 0], ['Income tax', s => s.tds], ['Insurance', () => 0], ['Advances', s => s.advance + n(s.loan)], ['Recovery of fine', s => n((s.cuts || {})['d.fine']) + n((s.cuts || {})['d.penalty'])], ['Recovery for damage/loss', () => 0], ['Total deductions', s => s.deductions], ['Others (PT, LWF, other)', s => s.pt + s.lwf.ee + s.otherDed + heads.sum(s.cuts) - n((s.cuts || {})['d.fine']) - n((s.cuts || {})['d.penalty'])],
     ['Net payment', s => s.net], ['Date of payment', () => dmy(run.paid_on)], ['Receipt by employee / bank transaction ID', s => (s.emp.bank_account ? 'Bank a/c ending ' + s.emp.bank_account.slice(-4) : ''), 22], ['Nature of acts/omissions for fine', () => ''], ['Amount of fine', () => ''], ['Damage/loss caused by neglect', () => ''], ["Employer's signature", () => '', 16]];
   const IX = [['Sr. No.', (s, i) => i + 1, 6], ['Employee Code', s => s.emp.code], ['Name', s => s.emp.name, 22], ['Designation', s => s.designation, 16], ['Shift', () => ''], ['Place of work / Section / Department', s => s.site.name, 18],
     ...Array.from({ length: nd }, (_, i) => [String(i + 1), s => (s.marks || {})[i + 1], 5]), ['Total number of days worked', s => s.present], ['Total overtime hours worked', s => s.otHours + (s.otDays || 0) * run.settings.ot.hoursPerDay], ['Tour or assignment outside the work place', () => ''], ['Signature of register keeper', () => '', 16]];
@@ -170,7 +171,7 @@ main{background:#fff;max-width:190mm;margin:16px auto;padding:12mm}h1{font-size:
 @media(max-width:600px){main{padding:16px;margin:0}}@media print{@page{size:A4;margin:12mm}body{background:#fff}.bar{display:none}main{margin:0;padding:0;max-width:none}}</style></head><body><div class="bar"><button onclick="print()">Print or save as PDF</button></div><main>${body}</main></body></html>`;
 async function one(id) { const e = (await pool.query('SELECT site_id FROM pr_employees WHERE id = $1', [id])).rows[0]; const p = e && (await people(e.site_id)).find(x => x.id === id); if (!p) throw fail('Employee not found.'); return p; }
 async function letter(id) {
-  const e = await one(id), s = await data.getSettings(), co = s.company, full = n(e.basic) + n(e.da), other = [['HRA', e.hra], ['Conveyance', e.conveyance], ['Washing', e.washing], ['Special', e.special]].filter(x => n(x[1])).map(x => `${x[0]} ₹${inr(x[1])}`).join(', '), per = e.rate_type === 'daily' ? 'per day' : 'per month';
+  const e = await one(id), s = await data.getSettings(), co = s.company, full = n(e.basic) + n(e.da), other = [['HRA', e.hra], ['Conveyance', e.conveyance], ['Washing', e.washing], ['Special', e.special], ...heads.used([e.rate_extra]).map(k => [heads.nameOf(k), e.rate_extra[k]])].filter(x => n(x[1])).map(x => `${x[0]} ₹${inr(x[1])}`).join(', '), per = e.rate_type === 'daily' ? 'per day' : 'per month';
   if (!e.rate_type) throw fail(`Set a wage rate for ${e.designation || 'this designation'} at ${e.site_name || 'the site'} first.`);
   const esi = e.esi_mode === 'yes' || (e.esi_mode === 'auto' && fullWages({ ...e, last_wages: 0 }) <= (e.disabled ? s.esi.ceilingDisabled : s.esi.ceiling));
   const rows = [['Name of employee', e.name], ['Date of birth', dmy(e.dob)], ["Father's / Mother's name", e.father_name], ['Aadhaar number (with consent)', e.id_last4 ? 'XXXX XXXX ' + e.id_last4 : ''], ['Labour Identification Number of the establishment', co.lin], ['UAN / ESIC insurance number', [e.uan, e.esic_no].filter(Boolean).join(' / ')], ['Designation', e.designation],

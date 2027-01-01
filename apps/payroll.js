@@ -7,6 +7,7 @@ const multer = require('multer');
 const path = require('path');
 const { appGuard } = require('../auth');
 const data = require('../payroll/data');
+const heads = require('../payroll/heads');
 const excel = require('../payroll/excel');
 const { payslipPage } = require('../payroll/payslip');
 const annual = require('../payroll/annual');
@@ -60,9 +61,10 @@ function createPayrollApp() {
   // ---------- Attendance (all roles) ----------
   router.get('/api/attendance/:month', h(async req => {
     const rows = await data.attendanceSheet(req.params.month, siteId(req), await mySites(req)), run = await data.getRun(req.params.month);
-    if (req.appRole === 'attendance') rows.forEach(r => { delete r.encash_days; delete r.other_earning; delete r.advance; delete r.other_deduction; });
+    if (req.appRole === 'attendance') rows.forEach(r => { delete r.encash_days; delete r.other_earning; delete r.advance; delete r.other_deduction; delete r.extra; });
     return { locked: !!run && run.status === 'locked', rows };
   }));
+  router.get('/api/heads', office, h(async () => heads.ALL.map(x => ({ id: x.id, name: x.name, cut: !!x.cut, counts: x.counts }))));
   // How far each site has come this month.
   router.get('/api/attendance/:month/sites', h(async req => {
     const by = new Map(), run = await data.getRun(data.checkMonth(req.params.month));
@@ -80,6 +82,7 @@ function createPayrollApp() {
       const { rows: old } = await pool.query('SELECT * FROM pr_attendance WHERE month = $1 AND employee_id = ANY($2)', [data.checkMonth(req.params.month), rows.map(r => Number(r.employee_id) || 0)]);
       const by = new Map(old.map(o => [o.employee_id, o]));
       rows.forEach(r => ['encash_days', 'other_earning', 'advance', 'other_deduction'].forEach(k => { r[k] = (by.get(Number(r.employee_id)) || {})[k] || 0; }));
+      rows.forEach(r => { delete r.extra; Object.keys(r).filter(heads.isHead).forEach(k => { delete r[k]; }); });
     }
     rows.forEach(r => { delete r.marks; });
     await data.saveAttendance(req.params.month, rows, user(req), null, await mySites(req));
@@ -256,6 +259,6 @@ function createPayrollApp() {
     res.sendFile(path.join(__dirname, '..', 'public', 'payroll', 'index.html'));
   });
   router.get('*', (req, res) => res.redirect('/payroll/'));
-  return { router, init: async () => { await data.init(); await data.addStates(); await pay.init(); }, audit: data.audit };
+  return { router, init: async () => { await data.init(); await data.addStates(); await data.addHeads(); await pay.init(); }, audit: data.audit };
 }
 module.exports = { createPayrollApp };

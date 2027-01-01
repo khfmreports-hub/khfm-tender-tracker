@@ -3,6 +3,7 @@ const ExcelJS = require('exceljs');
 const JSZip = require('jszip');
 const data = require('./data');
 const sbi = require('./sbi');
+const heads = require('./heads');
 const { COMPONENTS, LABELS, daysInMonth, rupee } = require('./calc');
 
 const SETUP = {
@@ -40,28 +41,39 @@ function addSheet(wb, name, cols, rows, { totals = false, textKeys = [] } = {}) 
 }
 const buffer = wb => wb.xlsx.writeBuffer().then(Buffer.from);
 
+// A list of the other headings the app understands, as the last sheet of a template.
+const MORE = 'More columns';
+function moreColumns(wb, rates) {
+  addSheet(wb, MORE, [['name', rates ? 'Headings you can add to Wage rates' : 'Headings you can add to the first sheet'], ['kind', 'Kind'], ['pf', 'Counts for PF and ESIC']],
+    heads.ALL.filter(h => !rates || !h.cut).map(h => ({ name: h.name, kind: h.cut ? 'Deduction' : 'Pay', pf: h.cut ? '' : h.counts ? 'Yes' : 'No' })));
+}
+function attSheet(wb, month, rows, ids) {
+  addSheet(wb, 'Attendance ' + month, [...ATT, ...ids.map(id => [id, heads.nameOf(id)])], rows.map(r => ({ ...r, ...(r.extra || {}) })), { textKeys: ['code'] });
+  moreColumns(wb);
+}
 function setupTemplate() {
   const wb = new ExcelJS.Workbook();
   for (const [name, cols] of Object.entries(SETUP)) addSheet(wb, name, cols, [], { textKeys: TEXT_COLS.filter(k => cols.some(c => c[0] === k)) });
+  moreColumns(wb, true);
   return buffer(wb);
 }
 const siteFile = (month, name) => `Attendance_${month}_${String(name).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 100)}`;
 // A ZIP with one attendance sheet for each site.
 async function attendanceZip(month) {
-  const zip = new JSZip(), by = new Map(), used = new Set();
+  const zip = new JSZip(), by = new Map(), used = new Set(), inUse = await data.headsInUse(data.checkMonth(month));
   for (const r of await data.attendanceSheet(month)) { if (!by.has(r.site_code)) by.set(r.site_code, []); by.get(r.site_code).push(r); }
   if (!by.size) throw data.fail('No one works at any site in this month. Add sites and staff first.');
   for (const [code, rows] of by) {
     let name = siteFile(month, rows[0].site_name); if (used.has(name.toLowerCase())) name += '_' + code.replace(/[^A-Za-z0-9]+/g, '_');
     used.add(name.toLowerCase());
-    const wb = new ExcelJS.Workbook(); addSheet(wb, 'Attendance ' + month, ATT, rows, { textKeys: ['code'] });
+    const wb = new ExcelJS.Workbook(); attSheet(wb, month, rows, inUse.of(code));
     zip.file(name + '.xlsx', await buffer(wb));
   }
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 async function attendanceTemplate(month, siteId) {
   const wb = new ExcelJS.Workbook(), rows = await data.attendanceSheet(month, siteId);
-  addSheet(wb, 'Attendance ' + month, ATT, rows, { textKeys: ['code'] });
+  attSheet(wb, month, rows, (await data.headsInUse(month, siteId)).all);
   return buffer(wb);
 }
 
@@ -76,6 +88,9 @@ function cellValue(v) {
   }
   return v;
 }
+// A formula that gives 0 has no result in cell.value, only in cell.result.
+const read = cell => { const v = cell.value; return v && typeof v === 'object' && ('formula' in v || 'sharedFormula' in v) ? cellValue(cell.result) : cellValue(v); };
+const excelError = cell => { const v = cell.value, r = v && typeof v === 'object' ? (v.error ? v : cell.result) : null; return r && r.error ? r.error : null; };
 async function load(buf) {
   const wb = new ExcelJS.Workbook();
   try { await wb.xlsx.load(buf); } catch (e) { throw data.fail('This file could not be read. Save it as .xlsx in Excel and try again.'); }
@@ -87,21 +102,21 @@ const ALSO = { empname: 'name', nameofemployee: 'name', staffname: 'name', worke
 function readRows(ws, cols, extra, byName) {
   // The heading row can be anywhere in the first 15 rows.
   const want = new Map(cols.map(([k, h]) => [norm(h), k]));
-  let head = null, headRow = 0;
+  let head = null, headRow = 0, skipped = [];
   for (let r = 1; r <= Math.min(15, ws.rowCount) && !head; r++) {
-    const m = {};
-    ws.getRow(r).eachCell((c, i) => { const v = cellValue(c.value), k = want.get(norm(v)) || (cols === ATT && ALSO[norm(v)]) || (extra && extra(v)); if (k && !(k in m)) m[k] = i; });
-    if ('code' in m || ('site' in m && 'designation' in m) || (byName && 'name' in m && Object.keys(m).some(k => k === 'days' || /^d\d/.test(k)))) { head = m; headRow = r; }
+    const m = {}, left = [];
+    ws.getRow(r).eachCell((c, i) => { const v = cellValue(c.value), k = want.get(norm(v)) || (cols === ATT && ALSO[norm(v)]) || (extra && extra(v)); if (k && !(k in m)) m[k] = i; else if (!k && String(v ?? '').trim() && !/^(sr|sl|si|s)?(no|number)?$|^total|^(signature|remarks?|site|sitename|sitecode|designation|month|client|clientname|sno)/.test(norm(v))) left.push(String(v).trim().slice(0, 60)); });
+    if ('code' in m || ('site' in m && 'designation' in m) || (byName && 'name' in m && Object.keys(m).some(k => k === 'days' || /^d\d/.test(k)))) { head = m; headRow = r; skipped = left; }
   }
   if (!head) throw data.fail(`Sheet "${ws.name}": the heading row was not found. Use the template's headings.`);
   const out = [];
   for (let r = headRow + 1; r <= ws.rowCount; r++) {
     const row = { _row: r }; let any = false;
-    for (const [k, i] of Object.entries(head)) { const v = cellValue(ws.getRow(r).getCell(i).value); if (v !== null && v !== undefined && v !== '') { row[k] = v; any = true; } }
+    for (const [k, i] of Object.entries(head)) { const cell = ws.getRow(r).getCell(i), v = read(cell), bad = excelError(cell); if (bad) (row._bad ||= []).push(`"${heads.isHead(k) ? heads.nameOf(k) : (cols.find(c => c[0] === k) || [0, 'day ' + k.slice(1)])[1]}" shows ${bad}`); if (v !== null && v !== undefined && v !== '') { row[k] = v; any = true; } }
     const key = String(row.code ?? row.site ?? (byName ? row.name : '') ?? '').trim();
     if (any && key && !/^(grand )?total$/i.test(key)) out.push(row);
   }
-  return { rows: out, head };
+  return { rows: out, head, skipped };
 }
 function reportErrors(errors) {
   if (!errors.length) return;
@@ -109,13 +124,14 @@ function reportErrors(errors) {
   e.details = errors.slice(0, 100); throw e;
 }
 
+const payHead = v => { const id = heads.idOf(v); return id && id.startsWith('p.') ? id : null; };
 async function importSetup(buf, user) {
   const wb = await load(buf), counts = {}, errors = [];
   await data.tx(async c => {
     const seen = {};
     const each = async (name, fn) => {
       const ws = wb.worksheets.find(w => norm(w.name) === norm(name)); if (!ws) return;
-      const { rows } = readRows(ws, SETUP[name]); if (!rows.length) return; counts[name] = rows.length; seen[name] = new Set();
+      const { rows } = readRows(ws, SETUP[name], name === 'Wage rates' && payHead); if (!rows.length) return; counts[name] = rows.length; seen[name] = new Set();
       for (const r of rows) {
         await c.query('SAVEPOINT r');
         try {
@@ -155,12 +171,12 @@ async function importAttendance(month, buf, user, { siteId = null, preview = fal
   if (siteId && !here.size) throw data.fail('No one works at this site in this month. Add the staff first.');
   const wb = await load(buf), n = daysInMonth(month), errors = [], seen = new Set(), ready = [];
   const { rows: emps } = await data.pool.query('SELECT e.id, e.code, e.name, s.day_basis, s.name AS site FROM pr_employees e LEFT JOIN pr_sites s ON s.id = e.site_id');
-  const by = new Map(emps.map(e => [e.code, e]));
-  for (const ws of wb.worksheets.filter(w => w.rowCount > 1)) {
+  const by = new Map(emps.map(e => [e.code, e])), skipped = new Set(), money = {};
+  for (const ws of wb.worksheets.filter(w => w.rowCount > 1 && w.name !== MORE)) {
     let sheet;
-    try { sheet = readRows(ws, ATT, v => (/^\d{1,2}$/.test(String(v).trim()) && +v >= 1 && +v <= 31 ? 'd' + Number(v) : null), !!siteId); }
+    try { sheet = readRows(ws, ATT, v => (/^\d{1,2}$/.test(String(v).trim()) && +v >= 1 && +v <= 31 ? 'd' + Number(v) : heads.idOf(v)), !!siteId); }
     catch (e) { if (siteId && e.userFacing && wb.worksheets.length > 1) continue; throw e; } // notes or a cover page
-    const { rows, head } = sheet;
+    const { rows, head } = sheet; sheet.skipped.forEach(x => skipped.add(x));
     const dayCols = Object.keys(head).filter(k => /^d\d/.test(k));
     if (!('days' in head) && !dayCols.length) throw data.fail(`Sheet "${ws.name}" needs a "Days present" column or day columns 1 to ${n}.`);
     for (const r of rows) {
@@ -172,6 +188,7 @@ async function importAttendance(month, buf, user, { siteId = null, preview = fal
       }
       const e = by.get(code);
       if (!e) { errors.push(`${where}: employee code ${code} not found`); continue; }
+      if (r._bad) { errors.push(`${where}: ${e.name}: ${r._bad.join(', ')}. Type the number in that cell`); continue; }
       if (seen.has(code)) { errors.push(`${where}: ${code} appears twice`); continue; }
       seen.add(code);
       if (!('days' in head)) {
@@ -186,11 +203,13 @@ async function importAttendance(month, buf, user, { siteId = null, preview = fal
           else errors.push(`${where}: "${v}" on day ${k.slice(1)} is not a known mark`);
         }
         r.days = days; r.paid_leave = leave; r.earned_leave = earned; r.marks = marks;
-      } else if (['days', 'paid_leave', 'earned_leave', 'encash_days', 'ot_days', 'ot_hours', 'other_earning', 'advance', 'other_deduction'].every(k => r[k] === undefined)) continue; // left blank
+      } else if (['days', 'paid_leave', 'earned_leave', 'encash_days', 'ot_days', 'ot_hours', 'other_earning', 'advance', 'other_deduction'].every(k => r[k] === undefined) && !Object.keys(r).some(heads.isHead)) continue; // left blank
+      r.extra = {}; // the sheet replaces every amount
       if (siteId) {
         try {
           const c = data.cleanAttendance(r);
           if (c.days + c.paid_leave + c.earned_leave > n) throw data.fail(`more than the ${n} days in this month`);
+          [['Other earning', c.other_earning], ['Advance', c.advance], ['Other deduction', c.other_deduction], ...Object.entries(c.extra).map(([k, v]) => [heads.nameOf(k), v])].forEach(([k, v]) => { if (v) money[k] = (money[k] || 0) + v; });
           found.push({ code, name: here.get(code).name, days: c.days, leave: c.paid_leave + c.earned_leave, otDays: c.ot_days, otHours: c.ot_hours, before: here.get(code).entered ? here.get(code).days : null });
         } catch (x) { if (!x.userFacing) throw x; errors.push(`${where}: ${e.name}: ${x.message}`); continue; }
       }
@@ -202,7 +221,7 @@ async function importAttendance(month, buf, user, { siteId = null, preview = fal
   if (!ready.length) throw data.fail('No attendance was found in this file.');
   if (preview) {
     const got = new Set(found.map(f => f.code));
-    return { people: found, days: found.reduce((a, f) => a + f.days, 0), unknown, others: [...others].map(([site, who]) => ({ site, who })), missing: [...here.values()].filter(p => !got.has(p.code)).map(p => ({ code: p.code, name: p.name, entered: p.entered })) };
+    return { money: Object.entries(money), skipped: [...skipped], people: found, days: found.reduce((a, f) => a + f.days, 0), unknown, others: [...others].map(([site, who]) => ({ site, who })), missing: [...here.values()].filter(p => !got.has(p.code)).map(p => ({ code: p.code, name: p.name, entered: p.entered })) };
   }
   await data.saveAttendance(month, ready, user, siteId ? `${ready.length} at ${by.get(found[0].code).site}, from Excel` : `${ready.length} employees imported from Excel`);
   return { employees: ready.length };
@@ -230,9 +249,10 @@ function billing(slips) {
 
 const EXPORTS = {
   register(wb, slips) {
-    const cols = [...who, ['days', 'Paid days', 1], ...COMPONENTS.map(k => [k, LABELS[k], 1]), ['otDays', 'OT days', 1], ['otHours', 'OT hours', 1], ['ot', 'OT amount', 1], ['otherEarn', 'Other earning', 1], ['bonus', 'Bonus', 1], ['encash', 'Leave encashment', 1], ['gross', 'Gross', 1],
-      ['wages', 'Wages for PF / ESIC', 1], ['pf', 'PF', 1], ['esi', 'ESIC', 1], ['pt', 'PT', 1], ['lwf', 'LWF', 1], ['tds', 'Income tax', 1], ['loan', 'Loan', 1], ['advance', 'Advance', 1], ['otherDed', 'Other deduction', 1], ['deductions', 'Total deductions', 1], ['net', 'Net pay', 1], ['sign', 'Signature']];
-    addSheet(wb, 'Wage register', cols, slips.map(s => ({ ...flat(s), ...s.earn, days: s.paidDays, otDays: s.otDays, otHours: s.otHours, ot: s.ot, otherEarn: s.otherEarn, bonus: s.bonus, encash: s.encash, tds: s.tds, loan: s.loan, gross: s.gross, wages: s.wages, pf: s.pf.ee, esi: s.esi.ee, pt: s.pt, lwf: s.lwf.ee, advance: s.advance, otherDed: s.otherDed, deductions: s.deductions, net: s.net })), { totals: true, textKeys: ['code'] });
+    const pay = heads.used(slips.map(s => s.more)), cut = heads.used(slips.map(s => s.cuts));
+    const cols = [...who, ['days', 'Paid days', 1], ...COMPONENTS.map(k => [k, LABELS[k], 1]), ...pay.map(k => [k, heads.nameOf(k), 1]), ['otDays', 'OT days', 1], ['otHours', 'OT hours', 1], ['ot', 'OT amount', 1], ['otherEarn', 'Other earning', 1], ['bonus', 'Bonus', 1], ['encash', 'Leave encashment', 1], ['gross', 'Gross', 1],
+      ['wages', 'Wages for PF / ESIC', 1], ['pf', 'PF', 1], ['esi', 'ESIC', 1], ['pt', 'PT', 1], ['lwf', 'LWF', 1], ['tds', 'Income tax', 1], ['loan', 'Loan', 1], ['advance', 'Advance', 1], ['otherDed', 'Other deduction', 1], ...cut.map(k => [k, heads.nameOf(k), 1]), ['deductions', 'Total deductions', 1], ['net', 'Net pay', 1], ['sign', 'Signature']];
+    addSheet(wb, 'Wage register', cols, slips.map(s => ({ ...flat(s), ...s.earn, ...s.more, ...s.cuts, days: s.paidDays, otDays: s.otDays, otHours: s.otHours, ot: s.ot, otherEarn: s.otherEarn, bonus: s.bonus, encash: s.encash, tds: s.tds, loan: s.loan, gross: s.gross, wages: s.wages, pf: s.pf.ee, esi: s.esi.ee, pt: s.pt, lwf: s.lwf.ee, advance: s.advance, otherDed: s.otherDed, deductions: s.deductions, net: s.net })), { totals: true, textKeys: ['code'] });
   },
   esic(wb, slips) {
     addSheet(wb, 'ESIC', [['ip', 'IP Number'], ['name', 'IP Name'], ['days', 'No of Days for which wages paid/payable during the month'], ['wages', 'Total Monthly Wages'], ['reason', 'Reason Code for Zero workings days'], ['last', 'Last Working Day']],
@@ -258,7 +278,7 @@ const EXPORTS = {
   // One workbook in place of the many summary reports.
   summary(wb, rows) {
     const r = Number, cols = [['people', 'People', 1], ['days', 'Paid days', 1], ['ot', 'Overtime', 1], ['gross', 'Gross salary', 1], ['pf', 'PF cut', 1], ['esi', 'ESIC cut', 1], ['pt', 'PT', 1], ['lwf', 'LWF cut', 1], ['tds', 'Income tax', 1], ['other', 'Loan, advance, other', 1], ['net', 'Net salary', 1], ['paid', 'Paid', 1], ['held', 'On hold', 1], ['due', 'Still to pay', 1], ['cost', 'Total cost with PF and ESIC', 1], ['bill', 'Bill before service charge and GST', 1]];
-    const one = s => ({ people: 1, days: s.paidDays, ot: s.ot, gross: s.gross, pf: s.pf.ee, esi: s.esi.ee, pt: s.pt, lwf: s.lwf.ee, tds: s.tds || 0, other: (s.loan || 0) + s.advance + s.otherDed, net: s.net, paid: s.paid, held: s.hold ? s.due : 0, due: s.hold ? 0 : s.due, cost: s.employerCost, bill: s.bill });
+    const one = s => ({ people: 1, days: s.paidDays, ot: s.ot, gross: s.gross, pf: s.pf.ee, esi: s.esi.ee, pt: s.pt, lwf: s.lwf.ee, tds: s.tds || 0, other: (s.loan || 0) + s.advance + s.otherDed + heads.sum(s.cuts), net: s.net, paid: s.paid, held: s.hold ? s.due : 0, due: s.hold ? 0 : s.due, cost: s.employerCost, bill: s.bill });
     const by = (title, heads, key) => { const m = new Map(); rows.forEach(s => { const k = key(s), id = k.join('|'), t = m.get(id) || Object.fromEntries(heads.map((h, i) => [h[0], k[i]])), v = one(s); Object.keys(v).forEach(x => { t[x] = r(((t[x] || 0) + v[x]).toFixed(2)); }); m.set(id, t); });
       addSheet(wb, title, [...heads, ...cols], [...m.values()].sort((a, b) => String(a[heads[0][0]]).localeCompare(String(b[heads[0][0]]))), { totals: true }); };
     const client = s => s.site.client || s.site.name;
