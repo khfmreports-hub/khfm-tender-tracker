@@ -187,9 +187,10 @@ async function viewSiteList(){
  const draw=()=>{const q=satQ.toLowerCase(),L=d.sites.filter(s=>(s.name+' '+(s.client||'')).toLowerCase().includes(q)),a=L.filter(s=>!siteDone(s)),b=L.filter(siteDone);
   $('#ls').innerHTML=(a.length?`<section class="box list" style="gap:0"><h2>To do: ${a.length}</h2>${a.map(item).join('')}</section>`:'')+(b.length?`<section class="box list" style="gap:0"><h2>Done: ${b.length}</h2>${b.map(item).join('')}</section>`:'')||'<p>No site found.</p>';
   $$('[data-s]').forEach(x=>x.onclick=()=>{attSite=x.dataset.s;attMode='month';go('att')})};
- $('#main').innerHTML=`<div class="row sp"><h1>Attendance</h1>${monthBox()}</div>${d.locked?'<p>This month is closed, so attendance cannot be changed.</p>':'<p>Choose a site, then upload its sheet.</p>'}${d.sites.length>8?`<input id="sq" type="search" aria-label="Find a site" placeholder="Find a site" value="${esc(satQ)}">`:''}<div id="ls" style="display:grid;gap:18px"></div>
+ $('#main').innerHTML=`<div class="row sp"><h1>Attendance</h1>${monthBox()}</div>${d.locked?'<p>This month is closed, so attendance cannot be changed.</p>':`<p>Choose a site, then upload its sheet.</p>${d.sites.length?'<div><button class="b s" id="zip">Download all site sheets</button><p class="mut" style="margin-top:6px">One ZIP with a separate Excel for each site.</p></div>':''}`}${d.sites.length>8?`<input id="sq" type="search" aria-label="Find a site" placeholder="Find a site" value="${esc(satQ)}">`:''}<div id="ls" style="display:grid;gap:18px"></div>
  ${d.locked?'':`<details><summary>One file for all sites</summary><p class="mut">Use this only if your sheet has every site together.</p><div class="row"><button class="b s" id="tpla">Get the sheet</button><button class="b s" id="upa">Upload it</button></div></details>`}`;
  draw();onMonth(()=>run(viewSiteList));if($('#sq'))$('#sq').oninput=e=>{satQ=e.target.value;draw()};
+ if($('#zip'))$('#zip').onclick=e=>{const b=e.target,t=b.textContent;b.textContent='Preparing…';download(`attendance/${month}/all-sheets`,b).then(()=>b.textContent=t)};
  if($('#upa')){$('#tpla').onclick=e=>download(`attendance/${month}/template`,e.target);$('#upa').onclick=()=>pickFile(`attendance/${month}/import`,async r=>{await viewSiteList();say(`Attendance saved for ${r.employees} people.`)})}
 }
 // Read the sheet, show what is in it, and save only when the user agrees.

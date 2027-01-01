@@ -1,5 +1,6 @@
 // Excel templates, imports and the monthly files (registers, PF, ESIC, bank…).
 const ExcelJS = require('exceljs');
+const JSZip = require('jszip');
 const data = require('./data');
 const sbi = require('./sbi');
 const { COMPONENTS, LABELS, daysInMonth, rupee } = require('./calc');
@@ -43,6 +44,20 @@ function setupTemplate() {
   const wb = new ExcelJS.Workbook();
   for (const [name, cols] of Object.entries(SETUP)) addSheet(wb, name, cols, [], { textKeys: TEXT_COLS.filter(k => cols.some(c => c[0] === k)) });
   return buffer(wb);
+}
+const siteFile = (month, name) => `Attendance_${month}_${String(name).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 100)}`;
+// A ZIP with one attendance sheet for each site.
+async function attendanceZip(month) {
+  const zip = new JSZip(), by = new Map(), used = new Set();
+  for (const r of await data.attendanceSheet(month)) { if (!by.has(r.site_code)) by.set(r.site_code, []); by.get(r.site_code).push(r); }
+  if (!by.size) throw data.fail('No one works at any site in this month. Add sites and staff first.');
+  for (const [code, rows] of by) {
+    let name = siteFile(month, rows[0].site_name); if (used.has(name.toLowerCase())) name += '_' + code.replace(/[^A-Za-z0-9]+/g, '_');
+    used.add(name.toLowerCase());
+    const wb = new ExcelJS.Workbook(); addSheet(wb, 'Attendance ' + month, ATT, rows, { textKeys: ['code'] });
+    zip.file(name + '.xlsx', await buffer(wb));
+  }
+  return zip.generateAsync({ type: 'nodebuffer' });
 }
 async function attendanceTemplate(month, siteId) {
   const wb = new ExcelJS.Workbook(), rows = await data.attendanceSheet(month, siteId);
@@ -267,4 +282,4 @@ function totals(slips, settings) {
   t.pfTotal = t.pfEe + t.eps + t.erEpf + t.edli + t.pfAdmin; t.esiTotal = t.esiEe + t.esiEr; t.lwfTotal = t.lwfEe + t.lwfEr;
   return t;
 }
-module.exports = { SETUP, ExcelJS, addSheet, buffer, setupTemplate, attendanceTemplate, importSetup, importAttendance, ecr, exportFile, EXPORTS, billing, totals };
+module.exports = { SETUP, ExcelJS, addSheet, buffer, setupTemplate, attendanceTemplate, attendanceZip, siteFile, importSetup, importAttendance, ecr, exportFile, EXPORTS, billing, totals };

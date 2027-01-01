@@ -86,8 +86,10 @@ function createPayrollApp() {
   }));
   router.get('/api/attendance/:month/template', office, h(async (req, res) => {
     const s = siteId(req) && (await pool.query('SELECT name FROM pr_sites WHERE id = $1', [siteId(req)])).rows[0];
-    send(res, `Attendance_${data.checkMonth(req.params.month)}${s ? '_' + s.name.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 60) : ''}.xlsx`, XLSX, await excel.attendanceTemplate(req.params.month, siteId(req)));
+    const m = data.checkMonth(req.params.month);
+    send(res, (s ? excel.siteFile(m, s.name) : 'Attendance_' + m) + '.xlsx', XLSX, await excel.attendanceTemplate(req.params.month, siteId(req)));
   }));
+  router.get('/api/attendance/:month/all-sheets', office, h(async (req, res) => send(res, `Attendance_${data.checkMonth(req.params.month)}_all_sites.zip`, 'application/zip', await excel.attendanceZip(req.params.month))));
   router.post('/api/attendance/:month/import', office, file, h(req => excel.importAttendance(req.params.month, req.file.buffer, user(req), { siteId: siteId(req), preview: req.query.preview === '1' })));
 
   router.get('/api/daily/:date', h(async req => extras.dailySheet(req.params.date, siteId(req), await mySites(req))));
