@@ -387,4 +387,4 @@ async function setLock(month, lock, user) {
   });
 }
 
-module.exports = { addStates, assertOpen, loansRecovered, openings, leaveYears, leaveOpening, saveOpening, cleanEmployee, date, SKILLS, EXITS, FIRST_MONTH, pool, init, fail, tx, audit, checkMonth, markStale, getSettings, cleanSettings, saveSite, saveRate, saveEmployee, saveAttendance, attendanceSheet, calculate, getRun, getSlips, setLock, SITE_COLS, RATE_COLS, EMP_COLS, ATT_COLS };
+module.exports = { addStates, assertOpen, loansRecovered, openings, leaveYears, leaveOpening, saveOpening, cleanEmployee, date, SKILLS, EXITS, FIRST_MONTH, pool, init, fail, tx, audit, checkMonth, markStale, getSettings, cleanSettings, saveSite, saveRate, saveEmployee, cleanAttendance, saveAttendance, attendanceSheet, calculate, getRun, getSlips, setLock, SITE_COLS, RATE_COLS, EMP_COLS, ATT_COLS };

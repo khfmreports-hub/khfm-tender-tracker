@@ -63,6 +63,16 @@ function createPayrollApp() {
     if (req.appRole === 'attendance') rows.forEach(r => { delete r.encash_days; delete r.other_earning; delete r.advance; delete r.other_deduction; });
     return { locked: !!run && run.status === 'locked', rows };
   }));
+  // How far each site has come this month.
+  router.get('/api/attendance/:month/sites', h(async req => {
+    const by = new Map(), run = await data.getRun(data.checkMonth(req.params.month));
+    for (const r of await data.attendanceSheet(req.params.month, null, await mySites(req))) {
+      const s = by.get(r.site_code) || { code: r.site_code, name: r.site_name, people: 0, entered: 0, days: 0 }; by.set(r.site_code, s);
+      s.people++; if (r.entered) { s.entered++; s.days += r.days || 0; }
+    }
+    const { rows } = await pool.query('SELECT id, code, client FROM pr_sites'), info = new Map(rows.map(r => [r.code, r]));
+    return { locked: !!run && run.status === 'locked', sites: [...by.values()].map(s => ({ ...s, id: info.get(s.code).id, client: info.get(s.code).client })) };
+  }));
   router.put('/api/attendance/:month', h(async req => {
     const rows = (req.body || {}).rows;
     if (!Array.isArray(rows) || !rows.length) throw data.fail('Nothing to save.');
@@ -74,8 +84,11 @@ function createPayrollApp() {
     rows.forEach(r => { delete r.marks; });
     await data.saveAttendance(req.params.month, rows, user(req), null, await mySites(req));
   }));
-  router.get('/api/attendance/:month/template', office, h(async (req, res) => send(res, `Attendance_${data.checkMonth(req.params.month)}.xlsx`, XLSX, await excel.attendanceTemplate(req.params.month, siteId(req)))));
-  router.post('/api/attendance/:month/import', office, file, h(req => excel.importAttendance(req.params.month, req.file.buffer, user(req))));
+  router.get('/api/attendance/:month/template', office, h(async (req, res) => {
+    const s = siteId(req) && (await pool.query('SELECT name FROM pr_sites WHERE id = $1', [siteId(req)])).rows[0];
+    send(res, `Attendance_${data.checkMonth(req.params.month)}${s ? '_' + s.name.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 60) : ''}.xlsx`, XLSX, await excel.attendanceTemplate(req.params.month, siteId(req)));
+  }));
+  router.post('/api/attendance/:month/import', office, file, h(req => excel.importAttendance(req.params.month, req.file.buffer, user(req), { siteId: siteId(req), preview: req.query.preview === '1' })));
 
   router.get('/api/daily/:date', h(async req => extras.dailySheet(req.params.date, siteId(req), await mySites(req))));
   router.put('/api/daily/:date', h(async req => extras.saveDaily(req.params.date, (req.body || {}).marks, user(req), await mySites(req))));

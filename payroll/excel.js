@@ -66,23 +66,25 @@ async function load(buf) {
   try { await wb.xlsx.load(buf); } catch (e) { throw data.fail('This file could not be read. Save it as .xlsx in Excel and try again.'); }
   return wb;
 }
-const ALSO = { empcode: 'code', empno: 'code', empid: 'code', employeeno: 'code', employeeid: 'code', code: 'code', ecode: 'code', employeename: 'name', days: 'days', presentdays: 'days', present: 'days', payabledays: 'days', workingdays: 'days', daysworked: 'days', totaldays: 'days', noofdays: 'days', noofdaysworked: 'days', attendance: 'days',
+const ALSO = { empname: 'name', nameofemployee: 'name', staffname: 'name', workername: 'name', nameofworkman: 'name', empcode: 'code', empno: 'code', empid: 'code', employeeno: 'code', employeeid: 'code', code: 'code', ecode: 'code', employeename: 'name', days: 'days', presentdays: 'days', present: 'days', payabledays: 'days', workingdays: 'days', daysworked: 'days', totaldays: 'days', noofdays: 'days', noofdaysworked: 'days', attendance: 'days',
   otday: 'ot_days', extraduty: 'ot_days', extraduties: 'ot_days', extradays: 'ot_days', doubleduty: 'ot_days', othrs: 'ot_hours', othour: 'ot_hours', overtimehours: 'ot_hours', adv: 'advance', salaryadvance: 'advance', leave: 'earned_leave', paidleave: 'earned_leave', paidholidays: 'paid_leave', holidays: 'paid_leave' };
-function readRows(ws, cols, extra) {
+// byName: a sheet with names but no employee codes is also fine.
+function readRows(ws, cols, extra, byName) {
   // The heading row can be anywhere in the first 15 rows.
   const want = new Map(cols.map(([k, h]) => [norm(h), k]));
   let head = null, headRow = 0;
   for (let r = 1; r <= Math.min(15, ws.rowCount) && !head; r++) {
     const m = {};
     ws.getRow(r).eachCell((c, i) => { const v = cellValue(c.value), k = want.get(norm(v)) || (cols === ATT && ALSO[norm(v)]) || (extra && extra(v)); if (k && !(k in m)) m[k] = i; });
-    if ('code' in m || ('site' in m && 'designation' in m)) { head = m; headRow = r; }
+    if ('code' in m || ('site' in m && 'designation' in m) || (byName && 'name' in m && Object.keys(m).some(k => k === 'days' || /^d\d/.test(k)))) { head = m; headRow = r; }
   }
   if (!head) throw data.fail(`Sheet "${ws.name}": the heading row was not found. Use the template's headings.`);
   const out = [];
   for (let r = headRow + 1; r <= ws.rowCount; r++) {
     const row = { _row: r }; let any = false;
     for (const [k, i] of Object.entries(head)) { const v = cellValue(ws.getRow(r).getCell(i).value); if (v !== null && v !== undefined && v !== '') { row[k] = v; any = true; } }
-    if (any && String(row.code ?? row.site ?? '').trim() && !/^total$/i.test(String(row.code ?? '').trim())) out.push(row);
+    const key = String(row.code ?? row.site ?? (byName ? row.name : '') ?? '').trim();
+    if (any && key && !/^(grand )?total$/i.test(key)) out.push(row);
   }
   return { rows: out, head };
 }
@@ -128,17 +130,32 @@ async function importSetup(buf, user) {
 }
 
 const CODES = { P: 1, HD: 0.5, A: 0, L: 0, AB: 0, LWP: 0 }, PAID = { PH: 1, H: 1, CL: 1, SL: 1 }, EARNED = ['PL', 'EL'];
-async function importAttendance(month, buf, user) {
+// siteId: read the sheet for one site only. People of other sites and unknown
+// rows are left out and reported. preview: say what would be saved, save nothing.
+const nameKey = s => String(s ?? '').toUpperCase().replace(/[^A-Z]/g, '');
+async function importAttendance(month, buf, user, { siteId = null, preview = false } = {}) {
   data.checkMonth(month);
+  const here = new Map(), names = new Map(), unknown = [], others = new Map(), found = [];
+  if (siteId) for (const p of await data.attendanceSheet(month, siteId)) { here.set(p.code, p); const k = nameKey(p.name); names.set(k, names.has(k) ? null : p); }
+  if (siteId && !here.size) throw data.fail('No one works at this site in this month. Add the staff first.');
   const wb = await load(buf), n = daysInMonth(month), errors = [], seen = new Set(), ready = [];
-  const { rows: emps } = await data.pool.query('SELECT e.id, e.code, s.day_basis FROM pr_employees e LEFT JOIN pr_sites s ON s.id = e.site_id');
+  const { rows: emps } = await data.pool.query('SELECT e.id, e.code, e.name, s.day_basis, s.name AS site FROM pr_employees e LEFT JOIN pr_sites s ON s.id = e.site_id');
   const by = new Map(emps.map(e => [e.code, e]));
   for (const ws of wb.worksheets.filter(w => w.rowCount > 1)) {
-    const { rows, head } = readRows(ws, ATT, v => (/^\d{1,2}$/.test(String(v).trim()) && +v >= 1 && +v <= 31 ? 'd' + Number(v) : null));
+    let sheet;
+    try { sheet = readRows(ws, ATT, v => (/^\d{1,2}$/.test(String(v).trim()) && +v >= 1 && +v <= 31 ? 'd' + Number(v) : null), !!siteId); }
+    catch (e) { if (siteId && e.userFacing && wb.worksheets.length > 1) continue; throw e; } // notes or a cover page
+    const { rows, head } = sheet;
     const dayCols = Object.keys(head).filter(k => /^d\d/.test(k));
     if (!('days' in head) && !dayCols.length) throw data.fail(`Sheet "${ws.name}" needs a "Days present" column or day columns 1 to ${n}.`);
     for (const r of rows) {
-      const where = `${ws.name}, row ${r._row}`, code = String(r.code).trim().toUpperCase(), e = by.get(code);
+      const where = `${ws.name}, row ${r._row}`; let code = String(r.code ?? '').trim().toUpperCase();
+      if (siteId) {
+        if (!code) { const p = names.get(nameKey(r.name)); if (p) code = p.code; else if (p === null) { errors.push(`${where}: two people here are called ${r.name}. Add their employee codes`); continue; } }
+        if (!by.has(code)) { unknown.push([r.name, code].filter(Boolean).join(' · ') || where); continue; }
+        if (!here.has(code)) { const s = by.get(code).site || 'no site'; others.set(s, [...(others.get(s) || []), `${by.get(code).name} · ${code}`]); continue; }
+      }
+      const e = by.get(code);
       if (!e) { errors.push(`${where}: employee code ${code} not found`); continue; }
       if (seen.has(code)) { errors.push(`${where}: ${code} appears twice`); continue; }
       seen.add(code);
@@ -155,12 +172,24 @@ async function importAttendance(month, buf, user) {
         }
         r.days = days; r.paid_leave = leave; r.earned_leave = earned; r.marks = marks;
       } else if (['days', 'paid_leave', 'earned_leave', 'encash_days', 'ot_days', 'ot_hours', 'other_earning', 'advance', 'other_deduction'].every(k => r[k] === undefined)) continue; // left blank
+      if (siteId) {
+        try {
+          const c = data.cleanAttendance(r);
+          if (c.days + c.paid_leave + c.earned_leave > n) throw data.fail(`more than the ${n} days in this month`);
+          found.push({ code, name: here.get(code).name, days: c.days, leave: c.paid_leave + c.earned_leave, otDays: c.ot_days, otHours: c.ot_hours, before: here.get(code).entered ? here.get(code).days : null });
+        } catch (x) { if (!x.userFacing) throw x; errors.push(`${where}: ${e.name}: ${x.message}`); continue; }
+      }
       ready.push({ ...r, employee_id: e.id });
     }
   }
   reportErrors(errors);
+  if (!ready.length && others.size) throw data.fail(`No one in this sheet works at this site. It looks like the sheet for ${[...others].sort((a, b) => b[1].length - a[1].length)[0][0]}.`);
   if (!ready.length) throw data.fail('No attendance was found in this file.');
-  await data.saveAttendance(month, ready, user, `${ready.length} employees imported from Excel`);
+  if (preview) {
+    const got = new Set(found.map(f => f.code));
+    return { people: found, days: found.reduce((a, f) => a + f.days, 0), unknown, others: [...others].map(([site, who]) => ({ site, who })), missing: [...here.values()].filter(p => !got.has(p.code)).map(p => ({ code: p.code, name: p.name, entered: p.entered })) };
+  }
+  await data.saveAttendance(month, ready, user, siteId ? `${ready.length} at ${by.get(found[0].code).site}, from Excel` : `${ready.length} employees imported from Excel`);
   return { employees: ready.length };
 }
 

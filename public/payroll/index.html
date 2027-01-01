@@ -54,24 +54,24 @@ function onMonth(fn){$('#month').onchange=e=>{if(!e.target.value)return;if(!leav
 const leave=()=>!dirty||(confirm('What you typed is not saved. Leave without saving?')&&!(dirty=false));
 addEventListener('beforeunload',e=>{if(dirty)e.preventDefault()});
 
-const TABS={run:['Salary',viewRun],due:['Reminders',viewDue],att:['Attendance',viewAtt],join:['New joiners',viewJoin],emp:['Staff',viewEmp],more:['More',viewMore],loans:['Loans',viewLoans],sites:['Sites & rates',viewSites],year:['Bonus, leave, gratuity, tax',viewYear],forms:['Forms',viewForms],rules:['Rules',viewRules],logins:['Site logins',viewLogins],hist:['History',viewHist]};
-function go(t){if(!leave())return;tab=t;$('#main').onclick=null;$('#tabs').innerHTML=allowed().map(k=>`<button data-t="${k}"${k===under(t)?' aria-current="page"':''}>${TABS[k][0]}</button>`).join('');$('#main').innerHTML='<p class="mut">Loading…</p>';$('#up1').parentNode.hidden=under(t)===t;$('#up1').onclick=()=>go(under(t));run(TABS[t][1])}
+const TABS={run:['Salary',viewRun],due:['Reminders',viewDue],att:['Attendance',viewAtt],sat:['Attendance',viewSiteList],join:['New joiners',viewJoin],emp:['Staff',viewEmp],more:['More',viewMore],loans:['Loans',viewLoans],sites:['Sites & rates',viewSites],year:['Bonus, leave, gratuity, tax',viewYear],forms:['Forms',viewForms],rules:['Rules',viewRules],logins:['Site logins',viewLogins],hist:['History',viewHist]};
+function go(t){if(!leave())return;tab=t;$('#main').onclick=null;$('#tabs').innerHTML=allowed().map(k=>`<button data-t="${k}"${k===under(t)?' aria-current="page"':''}>${TABS[k][0]}</button>`).join('');$('#main').innerHTML='<p class="mut">Loading…</p>';$('#up1').parentNode.hidden=under(t)===t;$('#up1').onclick=()=>go(t==='att'&&me.role!=='attendance'?'sat':under(t));run(TABS[t][1])}
 const allowed=()=>me.role==='attendance'?['att','join']:['run','emp','more'];
-const under=t=>allowed().includes(t)?t:t==='join'?'emp':t==='att'?'run':'more';
+const under=t=>allowed().includes(t)?t:t==='join'?'emp':t==='att'||t==='sat'?'run':'more';
 $('#tabs').onclick=e=>e.target.dataset.t&&go(e.target.dataset.t);
 
 // ---------- Monthly payroll ----------
 let tried='',paySite='';
 async function viewRun(){
- let d=await api('run/'+month);const adm=me.role==='admin';
+ let d=await api('run/'+month);const adm=me.role==='admin',prog=await api(`attendance/${month}/sites`),doneN=prog.sites.filter(siteDone).length;
  // Salaries are worked out by themselves whenever something has changed.
  const key=month+(d.run?d.run.calculatedAt+d.run.stale:'')+d.entered;
  if(d.entered&&(!d.run||d.run.stale&&d.run.status!=='locked')&&tried!==key){tried=key;$('#main').innerHTML='<p>Working out salaries…</p>';await api(`run/${month}/calculate`,'POST');d=await api('run/'+month)}
  const r=d.run,t=d.totals,lock=r&&r.status==='locked',bad=(d.issues||[]).some(i=>i.bad),[cmp,bk]=r?await Promise.all([api(`run/${month}/compare`),lock?api(`bank/${month}?site=${paySite}`):null]):[];
  const step=(n,ok,now,title,body)=>`<section class="step ${ok?'ok':now?'now':''}"><b>${ok?'✓':n}</b><div><h2>${title}</h2>${body}</div></section>`,btn=(k,l,c='s')=>`<button class="b ${c}" data-x="${k}">${l}</button>`;
  $('#main').innerHTML=`<div class="row sp"><h1>Salary</h1>${monthBox()}</div>
- ${step(1,d.entered&&!d.missing,!d.entered,'Attendance',`${d.entered?`<p>${d.entered.toLocaleString('en-IN')} people entered${d.missing?`, <b>${d.missing.toLocaleString('en-IN')} left</b>`:''}</p>`:''}
-  ${lock?'':`<div><button class="b ${d.entered?'s':'r'}" id="up">Upload attendance Excel</button></div><div class="row"><button class="lnk" id="tpl">Get a blank sheet</button><button class="lnk" data-go="att">Type it instead</button></div>`}`)}
+ ${step(1,d.entered&&!d.missing,!d.entered,'Attendance',`${prog.sites.length?`<p><b>${doneN} of ${prog.sites.length} sites done</b>${d.missing?`, ${d.missing.toLocaleString('en-IN')} people left`:''}</p>`:'<p class="mut">Add sites and staff first.</p>'}
+  ${lock||!prog.sites.length?'':`<div><button class="b ${d.missing?'r':'s'}" data-go="sat">${doneN===prog.sites.length?'See or change attendance':d.entered?'Next site':'Start with a site'}</button></div>`}`)}
  ${step(2,lock,r&&!lock,'Check',r?`<div><span class="mut">To pay ${t.employees.toLocaleString('en-IN')} people</span><div class="big">${inr(t.net)}</div></div>
   ${d.issues.length?`<details ${bad?'open':''}><summary>${d.issues.length} thing${d.issues.length>1?'s':''} to check</summary>${d.issues.map(i=>`<div class="iss ${i.bad?'bad':''}"><b>${i.bad?'Must fix: ':''}${esc(i.text)}</b> <span class="mut">${esc(i.who.join(', '))}${i.count>i.who.length?` and ${i.count-i.who.length} more`:''}</span></div>`).join('')}</details>`:''}
   <details><summary>See details</summary><table><tbody>${[['Gross salary',t.gross],['PF to deposit',t.pfTotal],['ESIC to deposit',t.esiTotal],['Professional tax',t.pt],['Labour welfare fund',t.lwfTotal],['Income tax',t.tds]].filter(x=>x[1]).map(([a,b])=>`<tr><td>${a}</td><td class="n">${inr(b)}</td></tr>`).join('')}</tbody></table>${cmp?cmpView(cmp):''}<label>See each person at<select id="ss">${siteOpts('','Choose a site')}</select></label><div class="scroll" id="sl"></div></details>
@@ -89,7 +89,6 @@ async function viewRun(){
   <details><summary>More</summary><div class="row">${btn('formxvii','Wage register in Excel')}${btn('billing','Client billing')}${btn('pf','PF working')}${btn('ptlwf','PT and LWF')}${btn('bank','Bank list in Excel')}</div><div class="row"><label>Files for<select id="fs">${siteOpts('','All sites')}</select></label><label>Salary paid on<input type="date" id="po" value="${esc(r.paidOn||'')}"></label>${adm?'<button class="b s" id="unlock">Open the month again</button>':''}</div></details>`
   :'<p class="mut">The SBI file, payslips, PF and ESIC files come here.</p>')}`;
  onMonth(()=>go('run'));$$('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
- if($('#up')){$('#up').onclick=()=>pickFile(`attendance/${month}/import`,async x=>{await viewRun();say(`Attendance loaded for ${x.employees} people.`)});$('#tpl').onclick=e=>download(`attendance/${month}/template`,e.target)}
  const act=(id,path,ok,q)=>{const b=$('#'+id);if(b)b.onclick=()=>{if(q&&!confirm(q))return;run(async()=>{b.textContent='Working…';try{await api(`run/${month}/${path}`,'POST');say(ok)}finally{await viewRun()}},b)}};
  act('calc','calculate','Done.');act('lock','lock','Done. Your files are ready.','Is the salary correct? Attendance and salaries are fixed after this.');act('unlock','unlock','The month is open again.','Open this month again? Files already sent to the bank, EPFO or ESIC may no longer match.');
  $$('[data-bk]').forEach(b=>b.onclick=()=>{if(!bk.ready)return adm?bankDialog():say('Ask a payroll admin to enter the company bank account first.',true);if(!$('#fno').value.trim()){say('Enter the file number first.',true);return $('#fno').focus()}run(async()=>{await download(`bank/${month}/${b.dataset.bk}?site=${paySite}&date=${$('#pdt').value}&no=${$('#fno').value.trim()}`,b);await viewRun()})});if($('#ps'))$('#ps').onchange=e=>{paySite=e.target.value;run(viewRun)};if($('#ba'))$('#ba').onclick=bankDialog;
@@ -180,18 +179,42 @@ async function viewDay(){
  if($('#sv'))$('#sv').onclick=e=>run(async()=>{const marks={};d.rows.forEach(r=>{if(r.employee_id in ch&&ch[r.employee_id]!==(r.mark||''))marks[r.employee_id]=ch[r.employee_id]});if(!Object.keys(marks).length)throw new Error('Nothing has been changed.');await api(`daily/${attDay}?site=${attSite}`,'PUT',{marks});dirty=false;await viewDay();say('Saved.')},e.target);
  $('#dy').onchange=e=>{if(!e.target.value||!leave()){e.target.value=attDay;return}attDay=e.target.value;run(viewDay)};$('#as').onchange=e=>{if(!leave()){e.target.value=attSite;return}attSite=e.target.value;run(viewDay)};segOn();
 }
+// Every site with what is done and what is left. A site's sheet goes in on its own page.
+const siteDone=s=>s.entered>=s.people;let satQ='';
+async function viewSiteList(){
+ const d=await api(`attendance/${month}/sites`),n=x=>x.toLocaleString('en-IN');
+ const item=s=>`<button data-s="${s.id}"><b>${esc(s.name)}</b><span>${siteDone(s)?`✓ ${n(s.people)} people, ${n(s.days)} days`:s.entered?`<span class="late">${n(s.people-s.entered)} left</span> of ${n(s.people)} people`:`${n(s.people)} people`}</span></button>`;
+ const draw=()=>{const q=satQ.toLowerCase(),L=d.sites.filter(s=>(s.name+' '+(s.client||'')).toLowerCase().includes(q)),a=L.filter(s=>!siteDone(s)),b=L.filter(siteDone);
+  $('#ls').innerHTML=(a.length?`<section class="box list" style="gap:0"><h2>To do: ${a.length}</h2>${a.map(item).join('')}</section>`:'')+(b.length?`<section class="box list" style="gap:0"><h2>Done: ${b.length}</h2>${b.map(item).join('')}</section>`:'')||'<p>No site found.</p>';
+  $$('[data-s]').forEach(x=>x.onclick=()=>{attSite=x.dataset.s;attMode='month';go('att')})};
+ $('#main').innerHTML=`<div class="row sp"><h1>Attendance</h1>${monthBox()}</div>${d.locked?'<p>This month is closed, so attendance cannot be changed.</p>':'<p>Choose a site, then upload its sheet.</p>'}${d.sites.length>8?`<input id="sq" type="search" aria-label="Find a site" placeholder="Find a site" value="${esc(satQ)}">`:''}<div id="ls" style="display:grid;gap:18px"></div>
+ ${d.locked?'':`<details><summary>One file for all sites</summary><p class="mut">Use this only if your sheet has every site together.</p><div class="row"><button class="b s" id="tpla">Get the sheet</button><button class="b s" id="upa">Upload it</button></div></details>`}`;
+ draw();onMonth(()=>run(viewSiteList));if($('#sq'))$('#sq').oninput=e=>{satQ=e.target.value;draw()};
+ if($('#upa')){$('#tpla').onclick=e=>download(`attendance/${month}/template`,e.target);$('#upa').onclick=()=>pickFile(`attendance/${month}/import`,async r=>{await viewSiteList();say(`Attendance saved for ${r.employees} people.`)})}
+}
+// Read the sheet, show what is in it, and save only when the user agrees.
+function uploadSite(){const site=attSite,mon=month,name=(sites.find(s=>String(s.id)===site)||{}).name||'',i=document.createElement('input');i.type='file';i.accept='.xlsx';
+ const send=p=>{const f=new FormData();f.append('file',i.files[0]);return api(`attendance/${mon}/import?site=${site}${p?'&preview=1':''}`,'POST',f)};
+ i.onchange=()=>run(async()=>{say('Reading the sheet…');const r=await send(1),n=x=>x.toLocaleString('en-IN');$('#msg').hidden=true;
+  const more=(t,L,bad)=>L.length?`<details class="note${bad?' bad':''}"><summary>${t}</summary>${L.map(x=>`<div>${esc(x)}</div>`).join('')}</details>`:'',ch=r.people.filter(p=>p.before!==null&&p.before!==p.days).length,oth=r.others.reduce((a,o)=>a+o.who.length,0),left=r.missing.filter(m=>!m.entered);
+  $('#dform').innerHTML=`<h2>${esc(name)}</h2><p class="mut">${new Date(mon+'-01T00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'})}</p><div class="nums" style="margin:12px 0"><div>People<b>${n(r.people.length)}</b></div><div>Days present<b>${n(r.days)}</b></div>${r.people.some(p=>p.otDays)?`<div>OT days<b>${n(r.people.reduce((a,p)=>a+p.otDays,0))}</b></div>`:''}</div>
+  <div style="display:grid;gap:10px">${ch?`<p>${n(ch)} ${ch>1?'people have':'person has'} different days from before. This sheet replaces them.</p>`:''}
+  ${more(`${r.unknown.length} not in your staff list, left out`,r.unknown,1)}${more(`${oth} from other sites, left out`,r.others.flatMap(o=>o.who.map(w=>`${w} (${o.site})`)),1)}${more(`${left.length} at this site not in the sheet`,left.map(m=>`${m.name} · ${m.code}`),1)}
+  <details><summary>See everyone</summary><div class="scroll"><table><thead><tr><th>Name</th><th class="n">Days</th><th class="n">Leave</th><th class="n">OT days</th></tr></thead><tbody>${r.people.map(p=>`<tr><td>${esc(p.name)}<div class="mut">${esc(p.code)}</div></td><td class="n"><b>${p.days}</b></td><td class="n">${p.leave||''}</td><td class="n">${p.otDays||''}</td></tr>`).join('')}</tbody></table></div></details></div>
+  <div class="row" style="margin-top:14px"><button class="b r" type="submit">Save ${n(r.people.length)} ${r.people.length===1?'person':'people'}</button><button class="b s" type="button" id="cx">Cancel</button></div>`;
+  $('#dform').onsubmit=e=>{e.preventDefault();run(async()=>{const x=await send();$('#dlg').close();dirty=false;satQ='';go('sat');say(`Saved: ${name}, ${n(x.employees)} ${x.employees===1?'person':'people'}.`)},$('#dform [type=submit]'))};$('#cx').onclick=()=>$('#dlg').close();$('#dlg').showModal()});i.click()}
 async function viewAtt(){
  if(!attMode)attMode=me.role==='attendance'?'day':'month';if(attMode==='day')return viewDay();
  const office=me.role!=='attendance',F=[['days','Days'],['earned_leave','Leave'],['ot_days','OT days'],...(office?[['advance','Advance']]:[]),['ot_hours','OT hrs',1],['paid_leave','Paid holiday',1],...(office?[['encash_days','Leave encashed',1],['other_earning','Other earning',1],['other_deduction','Other ded.',1]]:[])];
  if(!attSite&&sites[0])attSite=String(sites[0].id);
  const d=attSite?await api(`attendance/${month}?site=${attSite}`):{rows:[]};dirty=false;
  $('#main').innerHTML=`<h1>Attendance</h1>${seg()}<div class="f" style="margin:0">${monthBox()}<label>Site<select id="as">${siteOpts(attSite)}</select></label></div>
- ${office&&!d.locked?`<section class="box"><details><summary>Use Excel instead</summary><p>Download the sheet, fill in the days and upload it. Muster sheets with days 1 to 31 also work if they have an "Employee code" column.</p><div class="row"><button class="b s" id="tpl">Download this site</button><button class="b s" id="tpla">Download all sites</button><button class="b" id="up">Upload filled sheet</button></div></details></section>`:''}
+ ${office&&!d.locked?`<section class="box"><div class="row"><button class="b r" id="up">Upload this site's sheet</button><button class="b s" id="tpl">Get a blank sheet</button></div><p class="mut">Your own Excel also works. It needs names or employee codes, with total days or days 1 to 31. Or type the days below.</p></section>`:''}
  <section class="box">${d.locked?'<p>This month is closed, so attendance cannot be changed.</p>':''}
  ${d.rows.length?`<div class="scroll"><table class="att ${attAll?'':'few'}"><thead><tr><th>Name</th>${F.map(f=>`<th class="${f[2]?'x':''}">${f[1]}</th>`).join('')}</tr></thead><tbody>${d.rows.map(r=>`<tr data-id="${r.employee_id}" class="${r.entered?'':'new'}"><td>${esc(r.name)}<div class="mut">${esc(r.code)}</div></td>${F.map(([k,l,x])=>`<td class="${x?'x':''}"><input inputmode="decimal" data-k="${k}" aria-label="${l}, ${esc(r.name)}" value="${val(r[k])}" ${d.locked||r.daily&&['days','earned_leave','paid_leave'].includes(k)?'disabled title="Counted from the daily marks"':''}></td>`).join('')}</tr>`).join('')}</tbody></table></div>${d.locked?'':'<div class="row"><button class="b r" id="sv">Save</button><button class="lnk" id="al">'+(attAll?'Fewer columns':'More columns')+'</button></div>'}`:attSite?'<p>No employees at this site for this month.</p>':'<p>No site has been given to your login yet. Ask the payroll office.</p>'}</section>`;
  segOn();onMonth(()=>run(viewAtt));$('#as').onchange=e=>{if(!leave()){e.target.value=attSite;return}attSite=e.target.value;run(viewAtt)};
  if($('#al'))$('#al').onclick=e=>{attAll=!attAll;$('.att').classList.toggle('few',!attAll);e.target.textContent=attAll?'Fewer columns':'More columns'};
- if($('#tpl')){$('#tpl').onclick=e=>download(`attendance/${month}/template?site=${attSite}`,e.target);$('#tpla').onclick=e=>download(`attendance/${month}/template`,e.target);$('#up').onclick=()=>pickFile(`attendance/${month}/import`,r=>{say(`Attendance saved for ${r.employees} employees.`);run(viewAtt)})}
+ if($('#tpl')){$('#tpl').onclick=e=>download(`attendance/${month}/template?site=${attSite}`,e.target);$('#up').onclick=()=>leave()&&uploadSite()}
  $$('.att input').forEach(i=>i.oninput=()=>{i.closest('tr').dataset.d=1;dirty=true});
  if($('#sv'))$('#sv').onclick=e=>run(async()=>{const rows=$$('.att tr[data-d]').map(tr=>{const o={employee_id:+tr.dataset.id};$$('input',tr).forEach(i=>o[i.dataset.k]=i.value);return o});if(!rows.length)throw new Error('Nothing has been changed.');await api('attendance/'+month,'PUT',{rows});dirty=false;say(`Saved ${rows.length} employee${rows.length>1?'s':''}.`);await viewAtt()},e.target);
 }
