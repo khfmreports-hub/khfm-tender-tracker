@@ -46,3 +46,6 @@ test('problems are reported', () => {
   a.match(run({ site: { state: 'Goa' } }).warnings.join(), /No PT or LWF rule set up for Goa/); });
 test('billing', () => { a.equal(run({ rate: { bill_rate: 26000 }, att: { days: 13 } }).bill, 13000);
   const s = run({ site: { bill_mode: 'cost' } }); a.equal(s.bill, 15750 + 1800 + 75 + 75 + 488); });
+test('professional tax in Andhra Pradesh and Telangana', () => ['Andhra Pradesh', 'Telangana'].forEach(state => {
+  const pt = (basic, gender = 'M', month = '2026-12') => run({ month, site: { state }, emp: { gender }, rate: { basic, da: 0, hra: 0, conveyance: 0, washing: 0, special: 0 } }).pt;
+  a.deepEqual([15000, 15001, 20000, 20001].map(v => pt(v)), [0, 150, 150, 200]); a.equal(pt(18000, 'F'), 150); a.equal(pt(25000, 'M', '2027-02'), 200); }));

@@ -62,11 +62,11 @@ function compareSlips(cur, prev) {
 }
 
 // ---------- Due dates ----------
-const DUES = { salary: 'Pay salaries', tds: 'Income tax (TDS)', pf: 'PF', esic: 'ESIC', pt: 'Professional tax, Maharashtra', lwf: 'Labour welfare fund, Maharashtra' };
+const DUES = { salary: 'Pay salaries', tds: 'Income tax (TDS)', pf: 'PF', esic: 'ESIC', pt: 'Professional tax, Maharashtra', pt_ap: 'Professional tax, Andhra Pradesh', pt_ts: 'Professional tax, Telangana', lwf: 'Labour welfare fund, Maharashtra' };
 function dueList(month, slips, totals) {
   const [y, m] = month.split('-').map(Number), next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
-  const mh = slips.filter(s => s.site.state === 'Maharashtra'), add = f => mh.reduce((a, s) => a + f(s), 0);
-  return [['salary', '07', totals.net], ['tds', m === 3 ? '30' : '07', totals.tds], ['pf', '15', totals.pfTotal], ['esic', '15', totals.esiTotal], ['pt', '15', add(s => s.pt)], ['lwf', '15', add(s => s.lwf.ee + s.lwf.er)]]
+  const add = (f, state = 'Maharashtra') => slips.reduce((a, s) => a + (s.site.state === state ? f(s) : 0), 0);
+  return [['salary', '07', totals.net], ['tds', m === 3 ? '30' : '07', totals.tds], ['pf', '15', totals.pfTotal], ['esic', '15', totals.esiTotal], ['pt', '15', add(s => s.pt)], ['pt_ap', '10', add(s => s.pt, 'Andhra Pradesh')], ['pt_ts', '10', add(s => s.pt, 'Telangana')], ['lwf', '15', add(s => s.lwf.ee + s.lwf.er)]]
     .filter(r => r[2] > 0).map(([kind, d, amount]) => ({ kind, date: `${next}-${d}`, amount }));
 }
 module.exports = { MARKS, DUES, countMarks, unmarked, recoverLoans, compareSlips, dueList };

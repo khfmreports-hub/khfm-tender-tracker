@@ -99,6 +99,17 @@ async function assertOpen(c, month) {
   const { rows } = await c.query('SELECT status FROM pr_runs WHERE month = $1', [month]);
   if (rows[0] && rows[0].status === 'locked') throw fail('This month is closed. A payroll admin can reopen it.');
 }
+// Professional tax for two more states, added once to settings saved earlier.
+// A state the office already entered, or removes later, is left alone.
+async function addStates() {
+  const KEY = 'payroll_pt_states_2027'; if (await store.getDoc(KEY)) return;
+  const s = await store.getDoc('payroll_settings');
+  if (s && Array.isArray(s.pt)) {
+    const more = DEFAULT_SETTINGS.pt.filter(r => ['Andhra Pradesh', 'Telangana'].includes(r.state) && !s.pt.some(x => x.state === r.state));
+    await store.setDoc('payroll_settings', { ...s, pt: [...s.pt, ...more] });
+  }
+  await markStale(pool); await audit('update', 'Added professional tax for Andhra Pradesh and Telangana'); await store.setDoc(KEY, { done: true });
+}
 const markStale = c => c.query("UPDATE pr_runs SET stale = true WHERE status = 'draft'");
 
 async function getSettings() {
@@ -376,4 +387,4 @@ async function setLock(month, lock, user) {
   });
 }
 
-module.exports = { assertOpen, loansRecovered, openings, leaveYears, leaveOpening, saveOpening, cleanEmployee, date, SKILLS, EXITS, FIRST_MONTH, pool, init, fail, tx, audit, checkMonth, markStale, getSettings, cleanSettings, saveSite, saveRate, saveEmployee, saveAttendance, attendanceSheet, calculate, getRun, getSlips, setLock, SITE_COLS, RATE_COLS, EMP_COLS, ATT_COLS };
+module.exports = { addStates, assertOpen, loansRecovered, openings, leaveYears, leaveOpening, saveOpening, cleanEmployee, date, SKILLS, EXITS, FIRST_MONTH, pool, init, fail, tx, audit, checkMonth, markStale, getSettings, cleanSettings, saveSite, saveRate, saveEmployee, saveAttendance, attendanceSheet, calculate, getRun, getSlips, setLock, SITE_COLS, RATE_COLS, EMP_COLS, ATT_COLS };

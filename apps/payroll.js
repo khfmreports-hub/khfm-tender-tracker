@@ -241,6 +241,6 @@ function createPayrollApp() {
     res.sendFile(path.join(__dirname, '..', 'public', 'payroll', 'index.html'));
   });
   router.get('*', (req, res) => res.redirect('/payroll/'));
-  return { router, init: async () => { await data.init(); await pay.init(); }, audit: data.audit };
+  return { router, init: async () => { await data.init(); await data.addStates(); await pay.init(); }, audit: data.audit };
 }
 module.exports = { createPayrollApp };
