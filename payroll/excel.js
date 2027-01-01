@@ -20,7 +20,7 @@ const SETUP = {
   'Opening balances': [['code', 'Employee code'], ['as_of', 'First month here (MM/YYYY)'], ['leave_balance', 'Leave balance on that date'], ['leave_worked', 'Days worked this calendar year'], ['leave_taken', 'Leave taken this calendar year'],
     ['bonus_days', 'Days worked since April'], ['bonus_wages', 'Bonus wages since April'], ['bonus_paid', 'Bonus already paid since April'], ['tax_income', 'Gross salary since April'], ['tax_paid', 'Income tax cut since April'], ['pt_paid', 'Professional tax since April']],
 };
-const ATT = [['code', 'Employee code'], ['name', 'Name'], ['site_code', 'Site'], ['designation', 'Designation'], ['days', 'Days present'], ['paid_leave', 'Paid holidays / other paid leave'], ['earned_leave', 'Earned leave taken'], ['encash_days', 'Leave days encashed'],
+const ATT = [['code', 'Employee code'], ['name', 'Name'], ['site_name', 'Site'], ['designation', 'Designation'], ['days', 'Days present'], ['paid_leave', 'Paid holidays / other paid leave'], ['earned_leave', 'Earned leave taken'], ['encash_days', 'Leave days encashed'],
   ['ot_days', 'OT days'], ['ot_hours', 'OT hours'], ['other_earning', 'Other earning'], ['advance', 'Advance'], ['other_deduction', 'Other deduction']];
 const TEXT_COLS = ['code', 'site', 'phone', 'uan', 'esic_no', 'bank_account', 'dob', 'doj', 'dol', 'pan', 'id_last4', 'as_of'];
 
