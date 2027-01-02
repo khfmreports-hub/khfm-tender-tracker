@@ -72,7 +72,7 @@ const Core = (() => {
     return { parts: s, total, verdict, reasons };
   }
 
-  const COST0 = { rows: [], pf: 13, pfCap: 15000, esi: 3.25, esiCap: 21000, bonus: 8.33, leave: 0, reliever: 16.67, uniform: 0, material: 0, service: 5, gst: 18, months: 12 };
+  const COST0 = { rows: [], pf: 13, pfCap: 25000, esi: 3.25, esiCap: 21000, bonus: 8.33, leave: 0, reliever: 16.67, uniform: 0, material: 0, service: 5, gst: 18, months: 12 };
   function cost(c) {
     const o = { ...COST0, ...c }, g = k => num(o[k]); let heads = 0, wages = 0, pf = 0, esi = 0, bonus = 0, leave = 0, rel = 0;
     const rows = (o.rows || []).map(r => {
